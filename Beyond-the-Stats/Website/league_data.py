@@ -1854,14 +1854,17 @@ _FIXTURE_INLINE_NAME_KEYS = (
 
 
 def _team_registry_entry(info: dict, *, team_key: str = "") -> dict:
-    """Compact 3-tier name record used in ``payload['teams']``."""
-    team_id = str(info.get("id") or info.get("team_id") or "").strip()
-    full_name = str(info.get("full_name") or info.get("team_full_name") or team_key or "").strip()
-    short_name = str(info.get("short_name") or info.get("team_short_name") or full_name).strip()
-    abbreviation = str(
-        info.get("abbreviation") or info.get("team_abbr") or info.get("team_abbreviation") or ""
-    ).strip()
-    logo = str(info.get("logo_file") or info.get("team_logo") or "").strip()
+    """Compact 3-tier name record from ``resolve_team_info`` (same source as other APIs).
+
+    Only the standardized schema keys are used: ``id``, ``full_name``, ``short_name``,
+    ``abbreviation``, ``logo_file``. Row-local ``team_full_name`` / ``team_abbr`` fields
+    are ignored so league-data never drifts from match/team/standings payloads.
+    """
+    team_id = str(info.get("id") or "").strip()
+    full_name = str(info.get("full_name") or team_key or "").strip()
+    short_name = str(info.get("short_name") or full_name).strip()
+    abbreviation = str(info.get("abbreviation") or "").strip()
+    logo = str(info.get("logo_file") or "").strip()
     entry = {
         "team_id": team_id,
         "full_name": full_name,
@@ -1876,20 +1879,36 @@ def _team_registry_entry(info: dict, *, team_key: str = "") -> dict:
 
 
 def _register_team_name(registry: dict, competition: str, raw_name: str, existing_info: dict | None = None) -> str:
-    """Resolve ``raw_name`` into the shared registry; return team_id."""
+    """Resolve ``raw_name`` via ``resolve_team_info`` into the shared registry; return team_id.
+
+    Names always come from ``standardized_teams`` / ``standardized_team_mappings.json`` —
+    the same resolver used by ``/api/match``, ``/api/team``, standings, and live scores.
+    Optional ``existing_info`` is only a lookup hint (id-first); it never supplies the
+    authoritative full/short/abbreviation strings.
+    """
     name = str(raw_name or "").strip()
-    if not name:
+    if not name and not (isinstance(existing_info, dict) and existing_info.get("id")):
         return ""
-    info = existing_info if isinstance(existing_info, dict) and existing_info.get("id") else None
-    if info is None:
-        info = resolve_team_info(name, competition)
+    # Prefer id-first lookup when a prior decorate left a team_info/id, then fall back
+    # to the raw table spelling — still always through resolve_team_info.
+    lookup: object = name
+    if isinstance(existing_info, dict) and (existing_info.get("id") or name):
+        hint = {
+            "id": str(existing_info.get("id") or "").strip(),
+            "full_name": name or str(existing_info.get("full_name") or "").strip(),
+            "name": name or str(existing_info.get("name") or existing_info.get("full_name") or "").strip(),
+        }
+        lookup = hint if hint["id"] or hint["name"] else name
+    info = resolve_team_info(lookup, competition)
+    if not isinstance(info, dict):
+        return ""
     team_id = str(info.get("id") or "").strip()
     if not team_id:
         return ""
     prior = registry.get(team_id)
     entry = _team_registry_entry(info, team_key=name)
     if prior:
-        # Keep the richest names; remember every table spelling under aliases.
+        # Canonical names already come from resolve_team_info; only fill blanks and aliases.
         for key in ("full_name", "short_name", "abbreviation", "team_logo", "team"):
             if not prior.get(key) and entry.get(key):
                 prior[key] = entry[key]
@@ -1900,13 +1919,18 @@ def _register_team_name(registry: dict, competition: str, raw_name: str, existin
                 aliases.append(alias)
         prior["aliases"] = aliases
     else:
-        entry["aliases"] = sorted(
-            {
-                a
-                for a in (name, entry.get("full_name"), entry.get("short_name"))
-                if str(a or "").strip()
-            }
-        )
+        # Prefer the standardized mapping aliases when available.
+        mapped_aliases = [
+            str(a).strip()
+            for a in (info.get("aliases") or [])
+            if str(a or "").strip()
+        ]
+        aliases = {
+            a
+            for a in (name, entry.get("full_name"), entry.get("short_name"), *mapped_aliases)
+            if str(a or "").strip()
+        }
+        entry["aliases"] = sorted(aliases)
         registry[team_id] = entry
     return team_id
 
@@ -1921,6 +1945,7 @@ def _collect_teams_from_standings_rows(registry: dict, competition: str, rows) -
             _collect_teams_from_standings_rows(registry, competition, row["entries"])
             continue
         raw = row.get("team") or row.get("team_name") or row.get("name") or ""
+        # team_info is only an id hint; names are always re-resolved.
         info = row.get("team_info") if isinstance(row.get("team_info"), dict) else None
         team_id = _register_team_name(registry, competition, raw, info)
         if team_id:
@@ -1964,11 +1989,12 @@ def _collect_teams_from_fixtures(registry: dict, competition: str, fixtures) -> 
     for game in fixtures:
         if not isinstance(game, dict):
             continue
+        # Same decorator /api/match and upcoming feeds use (resolve_team_info under the hood).
         decorate_game_team_names(game, competition)
         for side in ("home", "away"):
             raw = game.get(f"{side}_team") or ""
-            info = game.get(f"{side}_team_info") if isinstance(game.get(f"{side}_team_info"), dict) else None
-            team_id = _register_team_name(registry, competition, raw, info)
+            # Re-resolve for the registry; do not copy row-local name strings as authoritative.
+            team_id = _register_team_name(registry, competition, raw)
             if team_id:
                 game[f"{side}_team_id"] = team_id
 

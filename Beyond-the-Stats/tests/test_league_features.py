@@ -31,7 +31,7 @@ from league_data import (
 )
 from shared import sqlite_store
 from standings import compute_league_form_table
-from team_utils import decorate_standings_entry, decorate_standings_table
+from team_utils import decorate_standings_entry, decorate_standings_table, resolve_team_info
 
 
 class TestLeagueFeatures(unittest.TestCase):
@@ -391,6 +391,52 @@ class TestLeagueFeatures(unittest.TestCase):
         self.assertNotIn("home_team_full", attached["fixtures"][0])
         self.assertEqual(attached["fixtures"][0].get("home_team_id"), "arsenal")
         self.assertNotIn("team_full_name", attached["form_table"]["overall"][0])
+
+    def test_league_teams_section_uses_resolve_team_info_source(self):
+        """Registry names must match resolve_team_info (same source as other APIs)."""
+        comp = "England/Premier League"
+        # Stale/wrong inline + team_info must not override the standardized mapping.
+        payload = {
+            "competition": comp,
+            "predicted_table": [
+                {
+                    "team": "Man United",
+                    "position": 1,
+                    "team_full_name": "WRONG FULL",
+                    "team_short": "WRONG SHORT",
+                    "team_abbr": "XXX",
+                    "team_info": {
+                        "id": "manchester-united",
+                        "full_name": "STALE FULL",
+                        "short_name": "STALE SHORT",
+                        "abbreviation": "ZZZ",
+                        "logo_file": "stale.png",
+                    },
+                },
+                {"team": "Arsenal", "position": 2},
+            ],
+            "fixtures": [{"home_team": "Man United", "away_team": "Arsenal"}],
+        }
+        section = build_league_teams_section(payload, comp)
+        mun_expected = resolve_team_info("Man United", comp)
+        ars_expected = resolve_team_info("Arsenal", comp)
+
+        mun = section["by_id"][mun_expected["id"]]
+        self.assertEqual(mun["full_name"], mun_expected["full_name"])
+        self.assertEqual(mun["short_name"], mun_expected["short_name"])
+        self.assertEqual(mun["abbreviation"], mun_expected["abbreviation"])
+        self.assertEqual(mun.get("team_logo"), mun_expected.get("logo_file"))
+        self.assertNotEqual(mun["full_name"], "STALE FULL")
+        self.assertNotEqual(mun["abbreviation"], "XXX")
+
+        ars = section["by_id"][ars_expected["id"]]
+        self.assertEqual(ars["full_name"], ars_expected["full_name"])
+        self.assertEqual(ars["short_name"], ars_expected["short_name"])
+        self.assertEqual(ars["abbreviation"], ars_expected["abbreviation"])
+
+        attached = _attach_league_teams_section(payload, comp)
+        self.assertEqual(attached["predicted_table"][0]["team_id"], mun_expected["id"])
+        self.assertEqual(attached["fixtures"][0]["home_team_id"], mun_expected["id"])
 
 
 if __name__ == "__main__":
