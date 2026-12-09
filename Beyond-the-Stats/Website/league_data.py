@@ -176,6 +176,20 @@ def _build_lock_for(comp_name: str) -> threading.Lock:
         return lock
 
 
+def _ensure_cached_league_teams_section(comp_name: str, payload: dict) -> dict:
+    """Older LeagueData caches predate ``teams``; attach it without a full rebuild."""
+    if not isinstance(payload, dict):
+        return payload
+    teams = payload.get("teams")
+    if isinstance(teams, dict) and teams.get("by_id"):
+        return payload
+    try:
+        return _attach_league_teams_section(payload, comp_name)
+    except Exception:
+        payload["teams"] = {"count": 0, "by_id": {}, "by_name": {}, "list": []}
+        return payload
+
+
 def _load_league_data_from_cache(comp_name):
     if config.is_one_off_competition(comp_name):
         return None  # one-off competitions are never cached (always current upcoming list)
@@ -185,7 +199,7 @@ def _load_league_data_from_cache(comp_name):
             with _LEAGUE_DATA_MEM_LOCK:
                 _LEAGUE_DATA_MEM.pop(comp_name, None)
         else:
-            return mem
+            return _ensure_cached_league_teams_section(comp_name, mem)
 
     path = _league_data_cache_path(comp_name)
     if os.path.exists(path):
@@ -201,6 +215,7 @@ def _load_league_data_from_cache(comp_name):
             if _league_data_cache_is_stale_zeroed(comp_name, payload):
                 return None
             if isinstance(payload, dict):
+                payload = _ensure_cached_league_teams_section(comp_name, payload)
                 _mem_set_league_data(comp_name, payload)
             return payload
         except Exception:
@@ -1599,7 +1614,7 @@ def build_league_data_payload(comp_name: str) -> dict:
                 fixtures = _load_fixtures(comp)
             except Exception:
                 pass
-            return {
+            fallback = {
                 "ok": True,
                 "competition": comp,
                 "format": fmt,
@@ -1626,6 +1641,7 @@ def build_league_data_payload(comp_name: str) -> dict:
                 "fallback": True,
                 "error": str(exc),
             }
+            return _attach_league_teams_section(fallback, comp)
 
 
 def _one_off_payload(comp: str) -> dict:
@@ -1799,8 +1815,357 @@ def _build_league_data_payload_uncached(comp: str) -> dict:
             if isinstance(fix_item, dict):
                 decorate_game_team_names(fix_item, comp)
 
+    # One shared team-name registry for the whole payload (not repeated on every row).
+    payload = _attach_league_teams_section(payload, comp)
+
     _write_league_data_cache(comp, payload)
 
+    return payload
+
+
+_STANDINGS_INLINE_NAME_KEYS = (
+    "team_full",
+    "team_full_name",
+    "team_short",
+    "team_short_name",
+    "team_abbr",
+    "team_abbreviation",
+    "team_logo",
+    "team_info",
+)
+_FIXTURE_INLINE_NAME_KEYS = (
+    "home_team_full",
+    "home_team_full_name",
+    "home_team_short",
+    "home_team_short_name",
+    "home_team_abbr",
+    "home_team_abbreviation",
+    "home_team_logo",
+    "home_team_info",
+    "away_team_full",
+    "away_team_full_name",
+    "away_team_short",
+    "away_team_short_name",
+    "away_team_abbr",
+    "away_team_abbreviation",
+    "away_team_logo",
+    "away_team_info",
+)
+
+
+def _team_registry_entry(info: dict, *, team_key: str = "") -> dict:
+    """Compact 3-tier name record from ``resolve_team_info`` (same source as other APIs).
+
+    Only the standardized schema keys are used: ``id``, ``full_name``, ``short_name``,
+    ``abbreviation``, ``logo_file``. Row-local ``team_full_name`` / ``team_abbr`` fields
+    are ignored so league-data never drifts from match/team/standings payloads.
+    """
+    team_id = str(info.get("id") or "").strip()
+    full_name = str(info.get("full_name") or team_key or "").strip()
+    short_name = str(info.get("short_name") or full_name).strip()
+    abbreviation = str(info.get("abbreviation") or "").strip()
+    logo = str(info.get("logo_file") or "").strip()
+    entry = {
+        "team_id": team_id,
+        "full_name": full_name,
+        "short_name": short_name,
+        "abbreviation": abbreviation,
+    }
+    if logo:
+        entry["team_logo"] = logo
+    if team_key and team_key != full_name:
+        entry["team"] = team_key
+    return entry
+
+
+def _register_team_name(registry: dict, competition: str, raw_name: str, existing_info: dict | None = None) -> str:
+    """Resolve ``raw_name`` via ``resolve_team_info`` into the shared registry; return team_id.
+
+    Names always come from ``standardized_teams`` / ``standardized_team_mappings.json`` —
+    the same resolver used by ``/api/match``, ``/api/team``, standings, and live scores.
+    Optional ``existing_info`` is only a lookup hint (id-first); it never supplies the
+    authoritative full/short/abbreviation strings.
+    """
+    name = str(raw_name or "").strip()
+    if not name and not (isinstance(existing_info, dict) and existing_info.get("id")):
+        return ""
+    # Prefer id-first lookup when a prior decorate left a team_info/id, then fall back
+    # to the raw table spelling — still always through resolve_team_info.
+    lookup: object = name
+    if isinstance(existing_info, dict) and (existing_info.get("id") or name):
+        hint = {
+            "id": str(existing_info.get("id") or "").strip(),
+            "full_name": name or str(existing_info.get("full_name") or "").strip(),
+            "name": name or str(existing_info.get("name") or existing_info.get("full_name") or "").strip(),
+        }
+        lookup = hint if hint["id"] or hint["name"] else name
+    info = resolve_team_info(lookup, competition)
+    if not isinstance(info, dict):
+        return ""
+    team_id = str(info.get("id") or "").strip()
+    if not team_id:
+        return ""
+    prior = registry.get(team_id)
+    entry = _team_registry_entry(info, team_key=name)
+    if prior:
+        # Canonical names already come from resolve_team_info; only fill blanks and aliases.
+        for key in ("full_name", "short_name", "abbreviation", "team_logo", "team"):
+            if not prior.get(key) and entry.get(key):
+                prior[key] = entry[key]
+        aliases = list(prior.get("aliases") or [])
+        for alias in (name, entry.get("full_name"), entry.get("short_name")):
+            alias = str(alias or "").strip()
+            if alias and alias not in aliases:
+                aliases.append(alias)
+        prior["aliases"] = aliases
+    else:
+        # Prefer the standardized mapping aliases when available.
+        mapped_aliases = [
+            str(a).strip()
+            for a in (info.get("aliases") or [])
+            if str(a or "").strip()
+        ]
+        aliases = {
+            a
+            for a in (name, entry.get("full_name"), entry.get("short_name"), *mapped_aliases)
+            if str(a or "").strip()
+        }
+        entry["aliases"] = sorted(aliases)
+        registry[team_id] = entry
+    return team_id
+
+
+def _collect_teams_from_standings_rows(registry: dict, competition: str, rows) -> None:
+    if not isinstance(rows, list):
+        return
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if isinstance(row.get("entries"), list):
+            _collect_teams_from_standings_rows(registry, competition, row["entries"])
+            continue
+        raw = row.get("team") or row.get("team_name") or row.get("name") or ""
+        # team_info is only an id hint; names are always re-resolved.
+        info = row.get("team_info") if isinstance(row.get("team_info"), dict) else None
+        team_id = _register_team_name(registry, competition, raw, info)
+        if team_id:
+            row["team_id"] = team_id
+
+
+def _collect_teams_from_table_blob(registry: dict, competition: str, blob) -> None:
+    if isinstance(blob, list):
+        _collect_teams_from_standings_rows(registry, competition, blob)
+        return
+    if not isinstance(blob, dict):
+        return
+    if isinstance(blob.get("entries"), list):
+        _collect_teams_from_standings_rows(registry, competition, blob["entries"])
+    if isinstance(blob.get("groups"), list):
+        for group in blob["groups"]:
+            if isinstance(group, dict):
+                _collect_teams_from_standings_rows(registry, competition, group.get("entries") or [])
+    if isinstance(blob.get("standings"), (list, dict)):
+        _collect_teams_from_table_blob(registry, competition, blob["standings"])
+    if isinstance(blob.get("table"), (list, dict)):
+        _collect_teams_from_table_blob(registry, competition, blob["table"])
+
+
+def _collect_teams_from_odds_or_form(registry: dict, competition: str, rows) -> None:
+    if not isinstance(rows, list):
+        return
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        raw = row.get("team") or row.get("team_name") or row.get("name") or ""
+        info = row.get("team_info") if isinstance(row.get("team_info"), dict) else None
+        team_id = _register_team_name(registry, competition, raw, info)
+        if team_id:
+            row["team_id"] = team_id
+
+
+def _collect_teams_from_fixtures(registry: dict, competition: str, fixtures) -> None:
+    if not isinstance(fixtures, list):
+        return
+    for game in fixtures:
+        if not isinstance(game, dict):
+            continue
+        # Same decorator /api/match and upcoming feeds use (resolve_team_info under the hood).
+        decorate_game_team_names(game, competition)
+        for side in ("home", "away"):
+            raw = game.get(f"{side}_team") or ""
+            # Re-resolve for the registry; do not copy row-local name strings as authoritative.
+            team_id = _register_team_name(registry, competition, raw)
+            if team_id:
+                game[f"{side}_team_id"] = team_id
+
+
+def _strip_inline_team_name_fields(payload: dict) -> None:
+    """Drop per-row full/short/abbr copies once ``payload['teams']`` holds them."""
+
+    def _strip_standings(rows):
+        if isinstance(rows, list):
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                if isinstance(row.get("entries"), list):
+                    _strip_standings(row["entries"])
+                    continue
+                for key in _STANDINGS_INLINE_NAME_KEYS:
+                    row.pop(key, None)
+        elif isinstance(rows, dict):
+            if isinstance(rows.get("entries"), list):
+                _strip_standings(rows["entries"])
+            if isinstance(rows.get("groups"), list):
+                for group in rows["groups"]:
+                    if isinstance(group, dict):
+                        _strip_standings(group.get("entries") or [])
+            if "standings" in rows:
+                _strip_standings(rows["standings"])
+            if "table" in rows:
+                _strip_standings(rows["table"])
+
+    for key in ("predicted_table", "real_table"):
+        _strip_standings(payload.get(key))
+    predicted = payload.get("predicted")
+    if isinstance(predicted, dict):
+        _strip_standings(predicted.get("table"))
+        _strip_standings(predicted.get("groups"))
+    real = payload.get("real")
+    if isinstance(real, dict):
+        _strip_standings(real.get("standings"))
+        _strip_standings(real.get("groups"))
+
+    form_table = payload.get("form_table")
+    if isinstance(form_table, dict):
+        for split in ("overall", "home", "away"):
+            _strip_standings(form_table.get(split))
+
+    for odds_key in (
+        "winners_odds",
+        "winners_odds_simple",
+        "odds_comparison",
+        "biggest_gainers",
+        "biggest_fallers",
+    ):
+        rows = payload.get(odds_key)
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict):
+                    for key in _STANDINGS_INLINE_NAME_KEYS:
+                        row.pop(key, None)
+    comparison = payload.get("comparison")
+    if isinstance(comparison, dict):
+        for odds_key in ("odds_comparison", "biggest_gainers", "biggest_fallers"):
+            rows = comparison.get(odds_key)
+            if isinstance(rows, list):
+                for row in rows:
+                    if isinstance(row, dict):
+                        for key in _STANDINGS_INLINE_NAME_KEYS:
+                            row.pop(key, None)
+
+    fixtures = payload.get("fixtures")
+    if isinstance(fixtures, list):
+        for game in fixtures:
+            if isinstance(game, dict):
+                for key in _FIXTURE_INLINE_NAME_KEYS:
+                    game.pop(key, None)
+
+
+def build_league_teams_section(payload: dict, competition: str) -> dict:
+    """Build the once-per-payload team name registry for ``/api/league-data``."""
+    registry: dict[str, dict] = {}
+    comp = str(competition or payload.get("competition") or "").strip()
+
+    _collect_teams_from_table_blob(registry, comp, payload.get("predicted_table"))
+    _collect_teams_from_table_blob(registry, comp, payload.get("real_table"))
+    predicted = payload.get("predicted")
+    if isinstance(predicted, dict):
+        _collect_teams_from_table_blob(registry, comp, predicted.get("table"))
+        _collect_teams_from_table_blob(registry, comp, predicted.get("groups"))
+        _collect_teams_from_odds_or_form(registry, comp, predicted.get("winners_odds"))
+        _collect_teams_from_odds_or_form(registry, comp, predicted.get("winners_odds_simple"))
+    real = payload.get("real")
+    if isinstance(real, dict):
+        _collect_teams_from_table_blob(registry, comp, real.get("standings"))
+        _collect_teams_from_table_blob(registry, comp, real.get("groups"))
+
+    form_table = payload.get("form_table")
+    if isinstance(form_table, dict):
+        for split in ("overall", "home", "away"):
+            _collect_teams_from_odds_or_form(registry, comp, form_table.get(split))
+
+    for odds_key in ("winners_odds", "winners_odds_simple"):
+        _collect_teams_from_odds_or_form(registry, comp, payload.get(odds_key))
+
+    comparison = payload.get("comparison")
+    if isinstance(comparison, dict):
+        for odds_key in ("odds_comparison", "biggest_gainers", "biggest_fallers"):
+            _collect_teams_from_odds_or_form(registry, comp, comparison.get(odds_key))
+
+    _collect_teams_from_fixtures(registry, comp, payload.get("fixtures"))
+
+    def _register_probability_map(blob) -> None:
+        if isinstance(blob, dict):
+            for team_name, value in blob.items():
+                if not isinstance(team_name, str):
+                    continue
+                name = team_name.strip()
+                if not name or name.startswith("_"):
+                    continue
+                # Nested maps (e.g. mls_winners_odds.mls_cup.winner_probabilities).
+                if isinstance(value, dict):
+                    numeric_vals = [v for v in value.values() if isinstance(v, (int, float))]
+                    if numeric_vals and len(numeric_vals) >= max(1, len(value) // 2):
+                        for nested_team in value.keys():
+                            if isinstance(nested_team, str) and nested_team.strip():
+                                _register_team_name(registry, comp, nested_team)
+                    else:
+                        _register_probability_map(value)
+                elif isinstance(value, (int, float)):
+                    _register_team_name(registry, comp, name)
+        elif isinstance(blob, list):
+            _collect_teams_from_odds_or_form(registry, comp, blob)
+
+    for key in (
+        "make_playoffs_probabilities",
+        "round_reach_probabilities",
+        "championship_winner_probabilities",
+        "nwsl_winners_odds",
+        "mls_winners_odds",
+        "elimination_round_odds",
+        "elimination_round_probabilities",
+        "winner_probabilities",
+    ):
+        _register_probability_map(payload.get(key))
+
+    teams_list = sorted(registry.values(), key=lambda row: str(row.get("full_name") or row.get("team_id") or "").lower())
+    by_name = {}
+    for entry in teams_list:
+        team_id = entry.get("team_id")
+        for alias in entry.get("aliases") or []:
+            alias = str(alias or "").strip()
+            if alias and alias not in by_name:
+                by_name[alias] = team_id
+        for key in ("team", "full_name", "short_name"):
+            alias = str(entry.get(key) or "").strip()
+            if alias and alias not in by_name:
+                by_name[alias] = team_id
+
+    return {
+        "count": len(teams_list),
+        "by_id": {entry["team_id"]: entry for entry in teams_list if entry.get("team_id")},
+        "by_name": by_name,
+        "list": teams_list,
+    }
+
+
+def _attach_league_teams_section(payload: dict, competition: str) -> dict:
+    """Attach ``teams`` once and remove duplicated inline name fields from rows."""
+    if not isinstance(payload, dict):
+        return payload
+    section = build_league_teams_section(payload, competition)
+    payload["teams"] = section
+    _strip_inline_team_name_fields(payload)
     return payload
 
 
