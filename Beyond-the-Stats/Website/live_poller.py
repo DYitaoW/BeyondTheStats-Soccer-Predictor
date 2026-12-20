@@ -512,6 +512,14 @@ def _poll_dates_for_cycle():
     return dates
 
 
+# Scheduled games on a future ET calendar day stay out of the live feed until
+# kickoff is within this window (tomorrow's scoreboard is polled from noon ET
+# for late kickoffs — without this, cup ties looked a full day early).
+_FUTURE_PRE_GAME_LEAD_SECONDS = int(
+    os.getenv("BTS_FUTURE_PRE_GAME_LEAD_SECONDS", str(20 * 3600))
+)
+
+
 def _stamp_scoreboard_date(games, date_str):
     """Tag each game with the ESPN scoreboard date it was fetched for (YYYYMMDD)."""
     stamped = []
@@ -581,6 +589,7 @@ def _keep_game_for_poll_window(game, allowed_dates):
 
     In-progress games are always kept (can spill past midnight). Completed and
     upcoming games must fall on one of the allowed ET scoreboard dates.
+    Scheduled games on a future ET day are kept only when kickoff is imminent.
     """
     if game.get("simulated"):
         return True
@@ -590,7 +599,18 @@ def _keep_game_for_poll_window(game, allowed_dates):
     game_date = _game_et_calendar_date(game)
     if game_date is None:
         return False
-    return game_date in allowed_dates
+    allowed = set(allowed_dates or [])
+    if game_date not in allowed:
+        return False
+    if status == "pre":
+        today_et = datetime.now(ZoneInfo("America/New_York")).date()
+        if game_date > today_et:
+            ko = _la_kickoff_ts(game)
+            if ko is None:
+                return False
+            if ko - time.time() > _FUTURE_PRE_GAME_LEAD_SECONDS:
+                return False
+    return True
 
 
 def _prune_live_scores_to_dates(allowed_dates):
