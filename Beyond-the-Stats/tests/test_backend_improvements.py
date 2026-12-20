@@ -350,9 +350,20 @@ class SlimUpcomingTests(unittest.TestCase):
                "prob_home_text": "50.0", "correct_score_dist": [1], "last_5_home": [1], "asian_handicap": {"x": 1},
                "total_goals_dist": {}, "prediction_key": "k"}
         out = _to_list_upcoming_row(row)
-        for key in ("correct_score_dist", "last_5_home", "asian_handicap", "total_goals_dist",
+        for key in ("correct_score_dist", "asian_handicap", "total_goals_dist",
                     "home_team_info", "away_team_info"):
             self.assertNotIn(key, out)
+        # Insights (form/momentum/H2H) stay on list rows when present on the source row.
+        self.assertIn("last_5_home", out)
+        src_mom = dict(
+            row,
+            home_momentum={"win_streak": 1},
+            head_to_head=[],
+            h2h_summary={"matches_played": 0},
+        )
+        out_m = _to_list_upcoming_row(src_mom)
+        self.assertIn("home_momentum", out_m)
+        self.assertIn("head_to_head", out_m)
         self.assertEqual((out["prob_home"], out["prob_home_text"], out["prediction_key"]), (50.0, "50.0", "k"))
 
 

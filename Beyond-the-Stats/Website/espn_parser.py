@@ -524,9 +524,14 @@ def _parse_espn_live_event(event):
         raw_date = event.get("date", "")
         parsed_dt = pd.to_datetime(raw_date, utc=True, errors="coerce")
         match_date_str = ""
+        kickoff_utc_iso = ""
+        match_datetime_et = ""
         if pd.notna(parsed_dt):
             try:
-                match_date_str = parsed_dt.tz_convert(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+                et_dt = parsed_dt.tz_convert(ZoneInfo("America/New_York"))
+                match_date_str = et_dt.strftime("%Y-%m-%d")
+                kickoff_utc_iso = parsed_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                match_datetime_et = et_dt.strftime("%Y-%m-%dT%H:%M:%S%z")
             except Exception:
                 match_date_str = raw_date[:10] if len(raw_date) >= 10 else ""
 
@@ -550,7 +555,8 @@ def _parse_espn_live_event(event):
                 if isinstance(status.get("clock"), (int, float)) and status.get("clock") >= 0
                 else None
             ),
-            "kickoff_utc": _utc_to_et(raw_date),
+            "kickoff_utc": kickoff_utc_iso,
+            "match_datetime_et": match_datetime_et,
             "match_date": match_date_str,
             "goalscorers": goalscorers,
             "assists": assists,

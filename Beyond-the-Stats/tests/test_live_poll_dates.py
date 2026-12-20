@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Tests for live-score ET poll-date window and yesterday prune (no sklearn)."""
-from datetime import date, datetime, timedelta
+import time
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import unittest
 
 import pandas as pd
+
+_FUTURE_PRE_GAME_LEAD_SECONDS = 20 * 3600
 
 
 def _effective_poller_date(now_et):
@@ -48,6 +51,17 @@ def _game_et_calendar_date(game):
     return None
 
 
+def _la_kickoff_ts(game):
+    raw = game.get("kickoff_utc") or game.get("match_datetime_utc") or ""
+    try:
+        dt = pd.to_datetime(str(raw), utc=True, errors="coerce")
+        if pd.notna(dt):
+            return dt.timestamp()
+    except Exception:
+        pass
+    return None
+
+
 def _keep_game_for_poll_window(game, allowed_dates):
     status = str(game.get("status") or "").strip().lower()
     if status == "in":
@@ -55,7 +69,18 @@ def _keep_game_for_poll_window(game, allowed_dates):
     game_date = _game_et_calendar_date(game)
     if game_date is None:
         return False
-    return game_date in allowed_dates
+    allowed = set(allowed_dates or [])
+    if game_date not in allowed:
+        return False
+    if status == "pre":
+        today_et = datetime.now(ZoneInfo("America/New_York")).date()
+        if game_date > today_et:
+            ko = _la_kickoff_ts(game)
+            if ko is None:
+                return False
+            if ko - time.time() > _FUTURE_PRE_GAME_LEAD_SECONDS:
+                return False
+    return True
 
 
 def _prune_live_scores_to_dates(live_scores, allowed_dates):
@@ -120,6 +145,27 @@ class PollDateWindowTests(unittest.TestCase):
             _game_et_calendar_date({"scoreboard_date": "20260902"}),
             date(2026, 9, 2),
         )
+
+    def test_future_pre_game_hidden_until_kickoff_window(self):
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+        tomorrow = today + timedelta(days=1)
+        far_ko = datetime.now(timezone.utc) + timedelta(hours=30)
+        near_ko = datetime.now(timezone.utc) + timedelta(hours=6)
+        far = {
+            "match_id": "dfb-far",
+            "status": "pre",
+            "kickoff_utc": far_ko.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "match_date": tomorrow.isoformat(),
+        }
+        near = {
+            "match_id": "dfb-near",
+            "status": "pre",
+            "kickoff_utc": near_ko.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "match_date": tomorrow.isoformat(),
+        }
+        allowed = [today, tomorrow]
+        self.assertFalse(_keep_game_for_poll_window(far, allowed))
+        self.assertTrue(_keep_game_for_poll_window(near, allowed))
 
     def test_flush_before_prune_required_for_history(self):
         """Document the past-games regression: prune without flush loses finals.
