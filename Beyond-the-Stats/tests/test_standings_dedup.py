@@ -71,6 +71,40 @@ class GameDedupTests(unittest.TestCase):
         self.assertEqual(_game_match_key(g1), _game_match_key(g2))
 
 
+class CompetitionScopeTests(unittest.TestCase):
+    def test_wsl_alias_buckets_to_womens_super_league(self):
+        self.assertEqual(
+            canonical_standings_competition("England/WSL"),
+            "England/Women's Super League",
+        )
+
+    def test_filter_drops_other_competition_rows(self):
+        pl = "England/Premier League"
+        games = [
+            {
+                "competition": pl,
+                "home_team": "Arsenal",
+                "away_team": "Chelsea",
+                "home_score": 2,
+                "away_score": 1,
+                "status": "post",
+                "match_date": "2026-12-01",
+            },
+            {
+                "competition": "Europe/Champions League",
+                "home_team": "Arsenal",
+                "away_team": "Bayern Munich",
+                "home_score": 1,
+                "away_score": 3,
+                "status": "post",
+                "match_date": "2026-12-02",
+            },
+        ]
+        kept = filter_games_for_standings_competition(games, pl)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["away_team"], "Chelsea")
+
+
 class AliasMergeTests(unittest.TestCase):
     def test_split_alias_rows_sum_matches_played(self):
         row_a = {"team": "Man City", "P": 8, "W": 5, "D": 2, "L": 1, "GF": 14, "GA": 7, "GD": 7, "Pts": 17}
