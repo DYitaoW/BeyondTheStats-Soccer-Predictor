@@ -45,6 +45,10 @@ from team_mappings import (
     build_unmapped_espn_payload,
 )
 from accuracy_tracker import _load_prediction_tracking
+from match_insights import (
+    copy_insight_fields_to_list_row,
+    enrich_upcoming_insights_window,
+)
 from predictions import (
     _annotate_upcoming_rows_with_live,
     _build_past_game_prediction_lookup,
@@ -211,6 +215,7 @@ def _to_list_upcoming_row(r: dict) -> dict:
     for key in LIST_ROW_EXTRA_FIELDS:
         if key in src:
             row[key] = _sanitize_for_json(src.get(key))
+    copy_insight_fields_to_list_row(src, row)
     return row
 
 
@@ -1550,6 +1555,7 @@ def api_upcoming(mode):
         all_rows = regional_espn_schedule_fallback(all_rows)
         all_rows = _annotate_upcoming_rows_with_live(all_rows)
         all_rows = _deduplicate_and_merge_upcoming_rows(all_rows)
+        enrich_upcoming_insights_window(all_rows)
         if is_filtered:
             all_rows = [r for r in all_rows if _match_window(r)]
 
@@ -1589,6 +1595,7 @@ def api_upcoming(mode):
     rows, stats, league_stats = load_upcoming_mode_rows(
         mode, date_range=date_range, window_days=window_days, from_date=target_from, to_date=target_to,
     )
+    enrich_upcoming_insights_window(rows)
     if is_filtered:
         rows = [r for r in rows if _match_window(r)]
     league_names = sorted({r.get("competition", "") for r in rows if r.get("competition")})
@@ -1679,6 +1686,7 @@ def api_home_upcoming():
     feed = regional_espn_schedule_fallback(feed)
     feed = _annotate_upcoming_rows_with_live(feed)
     feed = _deduplicate_and_merge_upcoming_rows(feed)
+    enrich_upcoming_insights_window(feed)
 
     all_rows = []
     for row in feed:
