@@ -361,6 +361,9 @@ def _batch_load_all_games() -> dict[str, list[dict]]:
             by_comp["United States/MLS"]
         )
 
+    for comp, games in list(by_comp.items()):
+        by_comp[comp] = _collapse_games_by_match_id(games)
+
     return dict(by_comp)
 
 
@@ -807,6 +810,28 @@ def make_match_sync_key(
     return f"{date_str}|{h_slug}|{a_slug}"
 
 
+def _game_et_calendar_date_for_key(game: dict) -> str:
+    """ET calendar YYYY-MM-DD for dedupe keys (aligns CSV, SQLite, ESPN rows)."""
+    from zoneinfo import ZoneInfo
+
+    comp = str(game.get("competition", "")).strip()
+    for field in ("match_date", "match_datetime_et", "kickoff_utc", "match_datetime_utc"):
+        val = game.get(field)
+        if val is None or str(val).strip() == "":
+            continue
+        text = str(val).strip()
+        if len(text) == 10 and text.count("-") == 2:
+            return text
+        try:
+            dt = pd.to_datetime(text, utc=True, errors="coerce")
+            if pd.notna(dt):
+                return dt.tz_convert(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+        except Exception:
+            if len(text) >= 10 and text[4] == "-":
+                return text[:10]
+    return str(game.get("match_date", "")).strip()[:10]
+
+
 def _game_match_key(game: dict) -> tuple:
     """Identity for completed-game dedupe.
 
@@ -820,10 +845,68 @@ def _game_match_key(game: dict) -> tuple:
     away = canonical_team_name(game.get("away_team"), comp) or str(game.get("away_team") or "")
     return (
         comp.lower(),
-        str(game.get("match_date", "")).strip()[:10],
+        _game_et_calendar_date_for_key(game),
         home.strip().lower(),
         away.strip().lower(),
     )
+
+
+def _pick_preferred_game_row(primary: dict, secondary: dict) -> dict:
+    """Merge two rows for the same ESPN ``match_id`` (prefer authoritative source)."""
+    source_rank = {
+        "past_games": 5,
+        "live": 4,
+        "sqlite": 4,
+        "season_csv": 3,
+        "national_csv": 3,
+        "csv": 1,
+    }
+
+    def _rank(row: dict) -> int:
+        src = str(row.get("source") or "").strip().lower()
+        base = src.split(":")[0]
+        return source_rank.get(base, 2)
+
+    pick = primary if _rank(primary) >= _rank(secondary) else secondary
+    other = secondary if pick is primary else primary
+    merged = dict(pick)
+    et_date = _game_et_calendar_date_for_key(merged) or _game_et_calendar_date_for_key(other)
+    if et_date:
+        merged["match_date"] = et_date
+    for field in ("match_datetime_utc", "match_datetime_et", "kickoff_utc", "round", "stage"):
+        if not str(merged.get(field) or "").strip():
+            val = other.get(field)
+            if val:
+                merged[field] = val
+    mid = str(merged.get("match_id") or other.get("match_id") or "").strip()
+    if mid:
+        merged["match_id"] = mid
+    return merged
+
+
+def _collapse_games_by_match_id(games: list[dict]) -> list[dict]:
+    """One finished fixture per ``match_id`` and per canonical ET date tuple."""
+    if not games:
+        return games
+    by_id: dict[str, dict] = {}
+    without_id: list[dict] = []
+    for game in games:
+        mid = str(game.get("match_id") or "").strip()
+        if not mid or mid.lower() in {"nan", "none"}:
+            without_id.append(game)
+            continue
+        prev = by_id.get(mid)
+        by_id[mid] = _pick_preferred_game_row(prev, game) if prev else dict(game)
+    combined = list(by_id.values()) + without_id
+    seen: set[tuple] = set()
+    out: list[dict] = []
+    for game in combined:
+        key = _game_match_key(game)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(game)
+    return out
 
 
 def _append_game(games: list[dict], seen: set, game: dict) -> None:
