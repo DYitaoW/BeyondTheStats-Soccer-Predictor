@@ -16,6 +16,8 @@ from competition_rules import (  # noqa: E402
     _append_game,
     _collapse_games_by_match_id,
     _game_match_key,
+    canonical_standings_competition,
+    filter_games_for_standings_competition,
 )
 from standings import _merge_standings_rows  # noqa: E402
 

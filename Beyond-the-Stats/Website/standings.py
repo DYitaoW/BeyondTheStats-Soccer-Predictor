@@ -35,9 +35,11 @@ from competition_rules import (
     cup_format,
     current_competition_phase,
     extract_group_label,
+    filter_games_for_standings_competition,
     filter_games_to_liga_mx_tournament,
     filter_games_to_active_season,
     filter_mls_regular_season_games,
+    is_domestic_league_standings_comp,
     load_wc_team_groups,
     mls_conference,
     normalize_team_key,
@@ -1198,8 +1200,10 @@ def _compute_standings_from_history(comp_name, force_recompute=False):
         collect_competition_games(comp_name),
         base_comp,
     )
-    # Denmark: drop any non-roster (e.g. historical DK1→Bundesliga) contamination.
-    if base_comp == "Denmark/Danish Superliga":
+    comp_games = filter_games_for_standings_competition(comp_games, base_comp)
+    # Domestic leagues: only fixtures between two clubs on the league roster
+    # (excludes cup ties vs lower divisions and mis-bucketed continental games).
+    if is_domestic_league_standings_comp(base_comp):
         comp_games = _filter_games_to_known_roster(comp_games, base_comp)
     if base_comp == config.LIGA_MX_COMPETITION or base_comp.startswith("Mexico/"):
         # Liga MX already has tournament filtering; re-apply after season filter.
