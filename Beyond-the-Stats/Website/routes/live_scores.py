@@ -440,6 +440,16 @@ def _enrich_with_upcoming_prediction(entry: dict, mid: str) -> dict:
     if entry.get("last_5_away") is None:
         entry["last_5_away"] = []
 
+    try:
+        from match_analytics import compute_team_momentum
+
+        if not entry.get("home_momentum") and entry.get("last_5_home"):
+            entry["home_momentum"] = compute_team_momentum(entry["last_5_home"])
+        if not entry.get("away_momentum") and entry.get("last_5_away"):
+            entry["away_momentum"] = compute_team_momentum(entry["last_5_away"])
+    except Exception:
+        pass
+
     # Ratings
     for r_key in ("home_attack_rating", "home_defence_rating", "away_attack_rating", "away_defence_rating"):
         if r_key not in entry:

@@ -205,7 +205,9 @@ def regional_espn_schedule_fallback(existing_rows: list) -> list:
                 "match_id": str(game.get("match_id", "") or ""),
                 "match_date": match_date,
                 "match_date_iso": match_date,
-                "match_datetime_et": str(game.get("kickoff_utc", "") or ""),
+                "match_datetime_et": str(
+                    game.get("match_datetime_et") or game.get("kickoff_utc", "") or ""
+                ),
                 "competition": competition,
                 "home_team": home,
                 "away_team": away,

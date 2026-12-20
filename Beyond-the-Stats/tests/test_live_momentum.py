@@ -94,6 +94,23 @@ class PeriodAndClockTests(unittest.TestCase):
         self.assertEqual(parsed["status_type"], "STATUS_FIRST_HALF")
         self.assertEqual(_parse_elapsed_minutes(parsed["clock"], parsed["period"]), 15)
 
+    def test_live_event_kickoff_utc_is_true_utc(self):
+        event = {
+            "id": "dfb-1",
+            "date": "2026-12-03T00:45:00Z",
+            "competitions": [{
+                "status": {"type": {"state": "pre", "name": "STATUS_SCHEDULED", "detail": ""}},
+                "competitors": [
+                    {"homeAway": "home", "id": "1", "team": {"displayName": "Leverkusen"}, "score": "0"},
+                    {"homeAway": "away", "id": "2", "team": {"displayName": "Leipzig"}, "score": "0"},
+                ],
+            }],
+        }
+        parsed = _parse_espn_live_event(event)
+        self.assertEqual(parsed["kickoff_utc"], "2026-12-03T00:45:00Z")
+        self.assertEqual(parsed["match_date"], "2026-12-02")
+        self.assertIn("-0500", parsed["match_datetime_et"])
+
 
 class MomentumTests(unittest.TestCase):
     def test_goal_does_not_create_momentum(self):

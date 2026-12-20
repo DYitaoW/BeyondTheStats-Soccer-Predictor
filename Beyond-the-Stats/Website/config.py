@@ -327,11 +327,9 @@ LIVE_SCORE_COMPETITIONS = {
     "Slovakia/Super Liga": "svk.1",
     "Slovenia/PrvaLiga": "svn.1",
     "Bulgaria/First League": "bul.1",
-    # Women's soccer leagues
+    # Women's soccer leagues (one canonical key per ESPN id — aliases live in competition_live_aliases)
     "United States/NWSL": "usa.nwsl",
-    "North America/NWSL": "usa.nwsl",
     "England/Women's Super League": "eng.w.1",
-    "England/WSL": "eng.w.1",
 }
 
 
@@ -342,6 +340,7 @@ CORE_LIVE_POLL_COMPETITIONS = (
     "Spain/La Liga",
     "Italy/Serie A",
     "Germany/Bundesliga",
+    "Germany/Bundesliga 2",
     "France/Ligue 1",
     "Portugal/Liga Portugal",
     "Netherlands/Eredivisie",
@@ -400,7 +399,6 @@ RESULT_ONLY_COMPETITIONS = frozenset({
 REDUCED_POLLING_COMPETITIONS = frozenset({
     "Spain/La Liga 2",
     "Italy/Serie B",
-    "Germany/Bundesliga 2",
     "France/Ligue 2",
 })
 
@@ -455,11 +453,38 @@ def competition_live_aliases(competition: str) -> set[str]:
     return aliases
 
 
+_LIVE_SCORE_STORAGE_ALIASES = {
+    "England/WSL": "England/Women's Super League",
+    "WSL": "England/Women's Super League",
+    "Women's Super League": "England/Women's Super League",
+    "North America/NWSL": "United States/NWSL",
+    "NWSL": "United States/NWSL",
+    "USA/NWSL": "United States/NWSL",
+}
+
+
+def canonical_live_score_competition(competition: str) -> str:
+    """Canonical in-memory / API dict key for a live-scored competition."""
+    comp = str(competition or "").strip()
+    if not comp:
+        return comp
+    if comp in _LIVE_SCORE_STORAGE_ALIASES:
+        return _LIVE_SCORE_STORAGE_ALIASES[comp]
+    if comp in LIVE_SCORE_COMPETITIONS:
+        return _LIVE_SCORE_STORAGE_ALIASES.get(comp, comp)
+    for alias in competition_live_aliases(comp):
+        if alias in LIVE_SCORE_COMPETITIONS:
+            return _LIVE_SCORE_STORAGE_ALIASES.get(alias, alias)
+        if alias in _LIVE_SCORE_STORAGE_ALIASES:
+            return _LIVE_SCORE_STORAGE_ALIASES[alias]
+    return comp
+
+
 def resolve_live_competition(competition: str) -> str | None:
     """Return the LIVE_SCORE_COMPETITIONS key for a pipeline competition label."""
     for alias in competition_live_aliases(competition):
         if alias in LIVE_SCORE_COMPETITIONS:
-            return alias
+            return canonical_live_score_competition(alias)
     return None
 
 # ── Competitions ──────────────────────────────────────────────────
