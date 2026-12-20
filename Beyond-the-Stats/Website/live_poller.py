@@ -18,6 +18,24 @@ import pandas as pd
 
 import config
 from competition_rules import canonical_team_name, make_match_sync_key
+
+
+def _live_comp_key(comp: str) -> str:
+    """Canonical competition key for ``_live_scores`` and the live-scores API."""
+    return config.canonical_live_score_competition(comp)
+
+
+def _live_game_merge_key(game: dict) -> str | None:
+    """Stable merge key for scoreboard rows (match_id preferred, else sync_key)."""
+    if not isinstance(game, dict):
+        return None
+    mid = str(game.get("match_id") or "").strip()
+    if mid:
+        return f"id:{mid}"
+    sk = str(game.get("sync_key") or "").strip()
+    if sk:
+        return f"sk:{sk}"
+    return None
 from accuracy_tracker import _track_prediction_results
 from espn_api import _fetch_competition_scores, _fetch_event_summary, LIVE_SCORE_FETCH_TIMEOUT
 from espn_parser import (
@@ -485,7 +503,13 @@ def _poll_dates_for_cycle():
         return [yesterday, today]
     if now_et.hour < 6:
         return [today, yesterday]
-    return [today]
+    dates = [today]
+    # Evening fixtures often sit on ESPN's *next* ET scoreboard (e.g. 9:00 AM
+    # Sunday games are on YYYYMMDD+1). Fetch tomorrow from noon ET so the app
+    # sees pre/live state the night before kickoff.
+    if now_et.hour >= 12:
+        dates.append(today + timedelta(days=1))
+    return dates
 
 
 def _stamp_scoreboard_date(games, date_str):
@@ -500,19 +524,7 @@ def _stamp_scoreboard_date(games, date_str):
 
 def _game_et_calendar_date(game):
     """Best-effort ET calendar date for a live-score game dict."""
-    raw = game.get("scoreboard_date")
-    if raw:
-        text = str(raw).strip()
-        for fmt in ("%Y%m%d", "%Y-%m-%d"):
-            try:
-                return datetime.strptime(text[:10] if fmt == "%Y-%m-%d" else text[:8], fmt).date()
-            except ValueError:
-                continue
-        try:
-            return date.fromisoformat(text[:10])
-        except ValueError:
-            pass
-    for key in ("kickoff_et", "kickoff_utc", "match_date", "date", "start_time"):
+    for key in ("kickoff_utc", "kickoff_et", "match_datetime_utc", "match_date", "date", "start_time"):
         value = game.get(key)
         if not value:
             continue
@@ -533,6 +545,18 @@ def _game_et_calendar_date(game):
                 return date.fromisoformat(str(value)[:10])
             except Exception:
                 continue
+    raw = game.get("scoreboard_date")
+    if raw:
+        text = str(raw).strip()
+        for fmt in ("%Y%m%d", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(text[:10] if fmt == "%Y-%m-%d" else text[:8], fmt).date()
+            except ValueError:
+                continue
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            pass
     return None
 
 
@@ -594,8 +618,9 @@ def _backfill_recent_live_score_history():
     date_range = f"{_live_history_cutoff(today).strftime('%Y%m%d')}-{today.strftime('%Y%m%d')}"
     competitions = {}
     for comp_name, espn_id in config.LIVE_SCORE_COMPETITIONS.items():
+        canon = _live_comp_key(comp_name)
         if espn_id and espn_id not in competitions:
-            competitions[espn_id] = comp_name
+            competitions[espn_id] = canon
 
     completed = []
     if competitions:
@@ -1031,8 +1056,9 @@ def _discover_todays_competitions_from_espn(today_date, date_str):
     """Fallback: ask ESPN which competitions have fixtures on *today_date*."""
     competitions = {}
     for comp_name, espn_id in config.LIVE_SCORE_COMPETITIONS.items():
+        canon = _live_comp_key(comp_name)
         if espn_id and espn_id not in competitions:
-            competitions[espn_id] = comp_name
+            competitions[espn_id] = canon
     if not competitions:
         return {}
 
@@ -2169,6 +2195,7 @@ def _todays_comps_from_results(results, poll_date):
     now_et = datetime.now(ZoneInfo("America/New_York"))
     todays = defaultdict(list)
     for comp_name, comp_data in (results or {}).items():
+        storage_key = _live_comp_key(comp_name)
         games = comp_data.get("games") or []
         if not games:
             continue
@@ -2184,7 +2211,7 @@ def _todays_comps_from_results(results, poll_date):
                         kickoff_et = dt_utc.tz_convert(ZoneInfo("America/New_York"))
                 except Exception:
                     kickoff_et = None
-            todays[comp_name].append(kickoff_et or now_et)
+            todays[storage_key].append(kickoff_et or now_et)
     return {k: sorted(v) for k, v in todays.items()}
 
 
@@ -2193,28 +2220,29 @@ def _merge_competition_result_dicts(*result_dicts):
     merged = {}
     for results in result_dicts:
         for comp_name, comp_data in (results or {}).items():
-            existing = merged.get(comp_name)
+            storage_key = _live_comp_key(comp_name)
+            existing = merged.get(storage_key)
             if existing is None:
-                merged[comp_name] = {
-                    "competition": comp_name,
+                merged[storage_key] = {
+                    "competition": storage_key,
                     "games": list(comp_data.get("games") or []),
                     "last_polled_utc": comp_data.get("last_polled_utc"),
                 }
                 continue
-            by_id = {
-                g.get("match_id"): g
-                for g in existing.get("games") or []
-                if g.get("match_id")
-            }
+            by_key: dict[str, dict] = {}
+            for g in existing.get("games") or []:
+                mk = _live_game_merge_key(g)
+                if mk:
+                    by_key[mk] = g
             for g in comp_data.get("games") or []:
-                mid = g.get("match_id")
-                if not mid:
+                mk = _live_game_merge_key(g)
+                if not mk:
                     continue
-                if mid in by_id:
-                    by_id[mid].update(g)
+                if mk in by_key:
+                    by_key[mk].update(g)
                 else:
-                    by_id[mid] = g
-            existing["games"] = list(by_id.values())
+                    by_key[mk] = g
+            existing["games"] = list(by_key.values())
             existing["last_polled_utc"] = comp_data.get("last_polled_utc") or existing.get(
                 "last_polled_utc"
             )
@@ -2327,11 +2355,12 @@ def _poll_espn_for_dates(poll_dates, *, include_deferred: bool, only_due: bool =
 
         extra_available = {}
         for comp in discovered or {}:
-            if comp in already:
+            storage_key = _live_comp_key(comp)
+            if storage_key in already:
                 continue
-            eid = config.LIVE_SCORE_COMPETITIONS.get(comp)
+            eid = config.LIVE_SCORE_COMPETITIONS.get(storage_key)
             if eid:
-                extra_available[comp] = eid
+                extra_available[storage_key] = eid
         if only_due:
             extra_available = _filter_due(extra_available, now_ts, todays_comps_merged)
         if extra_available:
@@ -2364,9 +2393,10 @@ def _build_available_competitions(todays_comps):
         if eid:
             available[comp] = eid
     for comp in todays_comps or {}:
-        eid = config.LIVE_SCORE_COMPETITIONS.get(comp)
+        storage_key = _live_comp_key(comp)
+        eid = config.LIVE_SCORE_COMPETITIONS.get(storage_key)
         if eid:
-            available[comp] = eid
+            available[storage_key] = eid
     return available
 
 
@@ -2404,8 +2434,9 @@ def _fetch_live_poll_results(live_comps, today_str):
                 games = _stamp_scoreboard_date(games, today_str)
                 if not games:
                     continue
-                results[name] = {
-                    "competition": name,
+                storage_key = _live_comp_key(name)
+                results[storage_key] = {
+                    "competition": storage_key,
                     "games": games,
                     "last_polled_utc": datetime.now(ZoneInfo("UTC")).isoformat(),
                 }
@@ -2439,8 +2470,9 @@ def _fetch_deferred_poll_results(deferred_comps, today_str):
                 games = [g for g in games if g.get("status") == "post"]
             games = _stamp_scoreboard_date(games, today_str)
             if games:
-                results[comp_name] = {
-                    "competition": comp_name,
+                storage_key = _live_comp_key(comp_name)
+                results[storage_key] = {
+                    "competition": storage_key,
                     "games": games,
                     "last_polled_utc": datetime.now(ZoneInfo("UTC")).isoformat(),
                 }
@@ -2480,31 +2512,32 @@ def _merge_poll_results_into_live_scores(results, poll_date, allowed_dates=None)
                 traceback.print_exc()
 
         for comp_name, comp_data in results.items():
+            storage_key = _live_comp_key(comp_name)
             new_games = comp_data.get("games", [])
             for g in new_games:
-                _stamp_game_sync_fields(g, comp_name)
-            existing = _live_scores.get(comp_name, {"games": []})
+                _stamp_game_sync_fields(g, storage_key)
+            existing = _live_scores.get(storage_key, {"games": []})
             if not new_games and existing.get("games"):
                 continue
             # Start from this cycle's games, then keep only in-window leftovers
             # from memory (e.g. still-live spillover). Never retain yesterday's
             # completed slate after the overnight window closes.
-            games_by_id = {
-                g["match_id"]: g
-                for g in new_games
-                if g.get("match_id")
-            }
+            games_by_key: dict[str, dict] = {}
+            for g in new_games:
+                mk = _live_game_merge_key(g)
+                if mk:
+                    games_by_key[mk] = g
             for g in existing.get("games") or []:
-                mid = g.get("match_id")
-                if not mid or mid in games_by_id:
+                mk = _live_game_merge_key(g)
+                if not mk or mk in games_by_key:
                     continue
                 if _keep_game_for_poll_window(g, set(allowed)):
-                    games_by_id[mid] = g
-            _live_scores[comp_name] = {
-                "competition": comp_name,
-                "games": list(games_by_id.values()),
+                    games_by_key[mk] = g
+            _live_scores[storage_key] = {
+                "competition": storage_key,
+                "games": list(games_by_key.values()),
                 "last_polled_utc": comp_data["last_polled_utc"],
-                "cup_format": config._CUP_FORMATS.get(comp_name),
+                "cup_format": config._CUP_FORMATS.get(storage_key),
             }
         # Flush completed games to history BEFORE pruning the overnight
         # slate. Otherwise yesterday's finals leave memory and never reach
