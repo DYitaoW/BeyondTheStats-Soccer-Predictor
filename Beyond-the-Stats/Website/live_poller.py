@@ -1027,6 +1027,35 @@ def _upcoming_csv_scan_paths():
     return paths
 
 
+def _scan_upcoming_sqlite_for_today(today_date, todays):
+    """Add competitions with an upcoming SQLite fixture on *today_date* (ET)."""
+    try:
+        from shared import sqlite_store
+        rows = sqlite_store.load_upcoming_games(
+            from_date=today_date.isoformat(),
+            to_date=today_date.isoformat(),
+        )
+    except Exception:
+        return
+    for row in rows or []:
+        comp = str(row.get("competition", "") or "").strip()
+        live_comp = config.resolve_live_competition(comp)
+        if not live_comp:
+            continue
+        kickoff_et = None
+        kickoff_raw = str(row.get("match_datetime_utc") or row.get("kickoff_utc") or "").strip()
+        if kickoff_raw:
+            try:
+                dt_utc = pd.to_datetime(kickoff_raw, errors="coerce")
+                if not pd.isna(dt_utc):
+                    if dt_utc.tz is None:
+                        dt_utc = dt_utc.tz_localize("UTC")
+                    kickoff_et = dt_utc.tz_convert(ZoneInfo("America/New_York"))
+            except Exception:
+                kickoff_et = None
+        todays[live_comp].append(kickoff_et or datetime.now(ZoneInfo("America/New_York")))
+
+
 def _scan_upcoming_csv_for_today(csv_path, today_date, todays):
     """Add today's kickoffs from one upcoming CSV into *todays*."""
     if not csv_path or not os.path.exists(csv_path):
@@ -1150,6 +1179,12 @@ def _get_todays_competitions(today_date=None):
     # ── Source 1: upcoming predictions + merged fixture CSVs ─────
     for csv_path in _upcoming_csv_scan_paths():
         _scan_upcoming_csv_for_today(csv_path, today_date, todays)
+
+    # SQLite is what /api/upcoming serves. Cup slates (Coupe de France, etc.)
+    # can be missing from a stale CSV while still listed in the API; without
+    # this scan those competitions are never polled and finished cup games
+    # stay "upcoming" with no match_id or score.
+    _scan_upcoming_sqlite_for_today(today_date, todays)
 
     # ── Source 2: World Cup projection JSON ──────────────────────
     if "International/World Cup" not in todays and os.path.exists(config.WORLD_CUP_PROJECTION_FILE):

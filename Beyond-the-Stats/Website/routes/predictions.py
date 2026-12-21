@@ -49,6 +49,7 @@ from match_insights import (
     copy_insight_fields_to_list_row,
     enrich_upcoming_insights_window,
 )
+from upcoming_match_keys import attach_upcoming_espn_match_keys
 from predictions import (
     _annotate_upcoming_rows_with_live,
     _build_past_game_prediction_lookup,
@@ -1345,6 +1346,7 @@ def load_upcoming_mode_rows(mode: str, date_range: str = "upcoming", window_days
         pass
     if mode == "mls":
         rows = regional_espn_schedule_fallback(rows)
+    rows = attach_upcoming_espn_match_keys(rows)
     rows = _annotate_upcoming_rows_with_live(rows)
     rows = _deduplicate_and_merge_upcoming_rows(rows)
     return rows, stats, league_stats
@@ -1553,6 +1555,7 @@ def api_upcoming(mode):
                             combined_league_stats[comp] = ls
 
         all_rows = regional_espn_schedule_fallback(all_rows)
+        all_rows = attach_upcoming_espn_match_keys(all_rows)
         all_rows = _annotate_upcoming_rows_with_live(all_rows)
         all_rows = _deduplicate_and_merge_upcoming_rows(all_rows)
         enrich_upcoming_insights_window(all_rows)
@@ -1684,6 +1687,7 @@ def api_home_upcoming():
                     feed.append(row)
 
     feed = regional_espn_schedule_fallback(feed)
+    feed = attach_upcoming_espn_match_keys(feed)
     feed = _annotate_upcoming_rows_with_live(feed)
     feed = _deduplicate_and_merge_upcoming_rows(feed)
     enrich_upcoming_insights_window(feed)

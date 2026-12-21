@@ -152,6 +152,8 @@ def copy_insight_fields_to_list_row(src: dict, dest: dict) -> None:
         if key not in src:
             continue
         val = src.get(key)
-        if val in (None, "", [], {}):
+        # Keep empty lists/dicts: an empty head-to-head is a real result
+        # (no prior meetings) and the iOS MatchInsights decoder expects the key.
+        if val is None or val == "":
             continue
         dest[key] = val

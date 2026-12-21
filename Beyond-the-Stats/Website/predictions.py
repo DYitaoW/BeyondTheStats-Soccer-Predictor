@@ -1280,7 +1280,10 @@ def _annotate_upcoming_rows_with_live(rows: list[dict]) -> list[dict]:
         live_game = _find_live_game_for_row(row, team_index, id_index, sync_index)
         if not live_game:
             row["live_updates"] = False
-            row["live_status"] = "scheduled" if row.get("match_id") else None
+            # Keep a status already applied from the ESPN scoreboard (final /
+            # in-play) when this competition is not on the live board.
+            if row.get("live_status") in (None, "", "scheduled"):
+                row["live_status"] = "scheduled" if row.get("match_id") else None
             continue
 
         _apply_live_scores_to_row(row, live_game, eligible, comp)
