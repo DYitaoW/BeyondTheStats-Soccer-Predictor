@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,6 +32,23 @@ class DiscordOpsConfigTests(unittest.TestCase):
             os.environ.pop("BTS_DISCORD_OPS_ALLOW_IN_TESTS", None)
             self.assertFalse(discord_ops.discord_ops_configured())
             self.assertFalse(discord_ops.notify_ops_event("backend_started", "Backend started"))
+
+    def test_load_ops_env_reads_second_file_when_first_lacks_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "Beyond-the-Stats"
+            shared = app / "shared"
+            shared.mkdir(parents=True)
+            (app / ".env").write_text("MUTATION_API_TOKEN=abc\n", encoding="utf-8")
+            (root / ".env").write_text("DISCORD_BOT_TOKEN=from-root\n", encoding="utf-8")
+            with mock.patch.object(discord_ops, "_project_dir", return_value=app):
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("DISCORD_BOT_TOKEN", None)
+                    discord_ops._ENV_LOADED = False
+                    discord_ops.load_ops_env()
+                    self.assertEqual(os.environ.get("DISCORD_BOT_TOKEN"), "from-root")
+                    os.environ.pop("DISCORD_BOT_TOKEN", None)
+                    discord_ops._ENV_LOADED = False
 
     def test_configured_with_webhook(self):
         env = {

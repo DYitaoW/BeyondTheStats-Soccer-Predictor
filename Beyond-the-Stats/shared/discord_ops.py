@@ -78,7 +78,6 @@ def load_ops_env() -> None:
         for candidate in candidates:
             if candidate.is_file():
                 load_dotenv(candidate, override=False)
-                return
     except Exception:
         pass
     for candidate in candidates:
@@ -91,10 +90,11 @@ def load_ops_env() -> None:
                     continue
                 key, value = line.split("=", 1)
                 key = key.strip()
+                if key.lower().startswith("export "):
+                    key = key[7:].strip()
                 value = value.strip().strip("'\"")
                 if key and key not in os.environ:
                     os.environ[key] = value
-            return
         except Exception:
             LOG.debug("[discord] could not parse %s", candidate, exc_info=True)
 

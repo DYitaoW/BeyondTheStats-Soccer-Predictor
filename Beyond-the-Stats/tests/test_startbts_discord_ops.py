@@ -28,6 +28,28 @@ class StartbtsDiscordModeTests(unittest.TestCase):
                 os.environ.pop("DISCORD_OPS_ENABLED", None)
                 self.assertEqual(startbts.discord_ops_bot_mode(app), "bot")
 
+    def test_export_prefix_and_split_env_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "Beyond-the-Stats"
+            app.mkdir()
+            (app / ".env").write_text("MUTATION_API_TOKEN=abc\n", encoding="utf-8")
+            (root / ".env").write_text("export DISCORD_BOT_TOKEN=xyz\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("DISCORD_BOT_TOKEN", None)
+                os.environ.pop("DISCORD_WEBHOOK_URL", None)
+                os.environ.pop("DISCORD_OPS_ENABLED", None)
+                self.assertEqual(startbts.discord_ops_bot_mode(app), "bot")
+
+    def test_skipped_start_still_writes_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            with mock.patch.object(startbts, "discord_ops_bot_mode", return_value=None):
+                self.assertIsNone(startbts.start_discord_ops_bot(app))
+            log_path = app / "Output" / "Logs" / "discord_ops_bot.log"
+            self.assertTrue(log_path.is_file())
+            self.assertIn("skipped", log_path.read_text(encoding="utf-8"))
+
     def test_repo_root_env_starts_full_bot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

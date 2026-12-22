@@ -93,6 +93,8 @@ def _read_env_map(app_dir: Path) -> dict[str, str]:
                     continue
                 key, value = stripped.split("=", 1)
                 key = key.strip()
+                if key.lower().startswith("export "):
+                    key = key[7:].strip()
                 if key and key not in values:
                     values[key] = value.strip().strip("'\"")
         except Exception:
@@ -199,6 +201,21 @@ def stop_discord_ops_bot(app_dir: Path) -> None:
         pass
 
 
+def _discord_child_env(app_dir: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    for key, value in _read_env_map(app_dir).items():
+        env.setdefault(key, value)
+    return env
+
+
+def _append_discord_bot_log(app_dir: Path, message: str) -> Path:
+    log_path = discord_ops_bot_log_path(app_dir)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as log_fh:
+        log_fh.write(message.rstrip() + "\n")
+    return log_path
+
+
 def start_discord_ops_bot(app_dir: Path) -> int | None:
     """Start the Discord companion process when credentials are present.
 
@@ -208,13 +225,26 @@ def start_discord_ops_bot(app_dir: Path) -> int | None:
     """
     mode = discord_ops_bot_mode(app_dir)
     stop_discord_ops_bot(app_dir)
+    env_files = ", ".join(
+        f"{path} ({'found' if path.is_file() else 'missing'})"
+        for path in _env_file_candidates(app_dir)
+    )
     if mode is None:
+        log_path = _append_discord_bot_log(
+            app_dir,
+            "[startbts] Discord ops bot skipped: no DISCORD_BOT_TOKEN or DISCORD_WEBHOOK_URL. "
+            f"Checked {env_files}",
+        )
         print("[-] Discord ops bot : skipped (no webhook or bot token in .env)")
+        print(f"    Checked: {env_files}")
+        print(f"    Log: {log_path}")
         return None
 
     script = app_dir / "scripts" / "discord_ops_bot.py"
     if not script.is_file():
+        log_path = _append_discord_bot_log(app_dir, f"[startbts] script not found: {script}")
         print(f"[!] Discord ops bot script not found at {script}")
+        print(f"    Log: {log_path}")
         return None
 
     log_path = discord_ops_bot_log_path(app_dir)
@@ -226,6 +256,8 @@ def start_discord_ops_bot(app_dir: Path) -> int | None:
         cmd.append("--poll-only")
 
     log_fh = log_path.open("a", encoding="utf-8")
+    log_fh.write(f"[startbts] starting Discord ops bot mode={mode} python={py_bin}\n")
+    log_fh.flush()
     try:
         proc = subprocess.Popen(
             cmd,
@@ -233,6 +265,7 @@ def start_discord_ops_bot(app_dir: Path) -> int | None:
             stdout=log_fh,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=_discord_child_env(app_dir),
         )
     except Exception as exc:
         log_fh.close()
