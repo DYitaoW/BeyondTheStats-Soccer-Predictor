@@ -824,6 +824,13 @@ except Exception:
 
 MUTATION_API_TOKEN = os.environ.get("MUTATION_API_TOKEN", "").strip()
 
+# Discord ops notifications (webhook and/or bot). See docs/DISCORD_OPS.md.
+DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+DISCORD_CHANNEL_ID = os.environ.get("DISCORD_CHANNEL_ID", "").strip()
+DISCORD_OPS_USER_ID = os.environ.get("DISCORD_OPS_USER_ID", "").strip()
+DISCORD_OPS_ENABLED = os.environ.get("DISCORD_OPS_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
+
 # ── Apple Push Notification service (APNs) ────────────────────────
 
 # APNs key from Apple Developer → Certificates → Keys

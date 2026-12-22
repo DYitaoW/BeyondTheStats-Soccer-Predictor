@@ -2522,6 +2522,15 @@ def _invalidate_prediction_caches(*, reload_contexts: bool = False) -> None:
             print(f"[refresh] Context reload warning: {exc}")
 
 
+def _notify_ops_refresh(event: str, title: str, *, description: str = "", level: str = "info", fields=None) -> None:
+    try:
+        from shared.discord_ops import notify_ops_event
+
+        notify_ops_event(event, title, description=description, level=level, fields=fields or {})
+    except Exception:
+        pass
+
+
 def _run_full_pipeline_once(*, full_retrain: bool = True):
     """Run data/model refresh pipeline and reload in-memory predictor contexts."""
     global _last_pipeline_run
@@ -2531,6 +2540,16 @@ def _run_full_pipeline_once(*, full_retrain: bool = True):
     cmd = [sys.executable, config.RUN_ALL_PIPELINE]
     if not full_retrain:
         cmd.append("--skip-model-train")
+    from shared.discord_ops import pipeline_event_label
+
+    label = pipeline_event_label("website", full_retrain=full_retrain)
+    _notify_ops_refresh(
+        "pipeline_started",
+        f"{label} started",
+        description="Inline website refresh is running (no BackendServer hook).",
+        level="info",
+        fields={"Trigger": "website", "Full retrain": str(full_retrain)},
+    )
     try:
         proc = subprocess.run(
             cmd,
@@ -2543,15 +2562,36 @@ def _run_full_pipeline_once(*, full_retrain: bool = True):
             _last_pipeline_run = datetime.now(ZoneInfo("America/New_York"))
             _save_last_refresh()
             _write_backend_run_status(False, trigger="website")
+            _notify_ops_refresh(
+                "pipeline_finished",
+                f"{label} failed",
+                description="Inline website refresh exited with a non-zero status.",
+                level="error",
+                fields={"Trigger": "website", "Return code": proc.returncode, "Full retrain": str(full_retrain)},
+            )
             return False
         print(f"[refresh] Pipeline finished successfully (full_retrain={full_retrain}).")
     except subprocess.TimeoutExpired:
         print("[refresh] Pipeline timed out after 3600s.")
         _write_backend_run_status(False, trigger="website")
+        _notify_ops_refresh(
+            "pipeline_finished",
+            f"{label} timed out",
+            description="Inline website refresh exceeded 3600s.",
+            level="error",
+            fields={"Trigger": "website", "Full retrain": str(full_retrain)},
+        )
         return False
     except Exception as exc:
         print(f"[refresh] Pipeline error: {exc}")
         _write_backend_run_status(False, trigger="website")
+        _notify_ops_refresh(
+            "pipeline_finished",
+            f"{label} failed",
+            description=str(exc),
+            level="error",
+            fields={"Trigger": "website", "Full retrain": str(full_retrain)},
+        )
         return False
 
     _last_pipeline_run = datetime.now(ZoneInfo("America/New_York"))
@@ -2559,6 +2599,13 @@ def _run_full_pipeline_once(*, full_retrain: bool = True):
     _save_last_data_refresh()
     _invalidate_prediction_caches(reload_contexts=True)
     _write_backend_run_status(True, trigger="website")
+    _notify_ops_refresh(
+        "pipeline_finished",
+        f"{label} finished",
+        description="Inline website refresh completed successfully.",
+        level="ok",
+        fields={"Trigger": "website", "Full retrain": str(full_retrain)},
+    )
     return True
 
 

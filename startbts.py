@@ -190,6 +190,26 @@ def print_status(app_dir: Path) -> None:
     else:
         print(f"[-] API Health (8000): OFFLINE ({msg})")
 
+    discord_webhook = bool(os.environ.get("DISCORD_WEBHOOK_URL", "").strip())
+    discord_bot = bool(os.environ.get("DISCORD_BOT_TOKEN", "").strip())
+    env_file = app_dir / ".env"
+    if env_file.is_file():
+        try:
+            for line in env_file.read_text(errors="replace").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("DISCORD_WEBHOOK_URL=") and stripped.split("=", 1)[1].strip():
+                    discord_webhook = True
+                if stripped.startswith("DISCORD_BOT_TOKEN=") and stripped.split("=", 1)[1].strip():
+                    discord_bot = True
+        except Exception:
+            pass
+    if discord_webhook or discord_bot:
+        print("[+] Discord ops     : configured (backend posts lifecycle events)")
+        if discord_bot:
+            print("    Start watcher   : python scripts/discord_ops_bot.py")
+    else:
+        print("[-] Discord ops     : not configured (see docs/DISCORD_OPS.md)")
+
     stderr_log = app_dir / "Output" / "Logs" / "launchd_stderr.log"
     stdout_log = app_dir / "Output" / "Logs" / "launchd_stdout.log"
     print(f"\nLog files:\n  stderr: {stderr_log}\n  stdout: {stdout_log}")

@@ -80,7 +80,8 @@ BeyondTheStats-Soccer-Predictor/        # Workspace root
     │   ├── espn_api_cache.py          # ESPN scoreboard disk cache (month queries, tiered TTL)
     │   ├── monte_carlo.py             # Vectorized season simulation
     │   ├── probability_calibration.py # 1X2 floor + per-league draw calibration
-    │   └── espn_status.py             # Played / not-played ESPN status helpers
+    │   ├── espn_status.py             # Played / not-played ESPN status helpers
+    │   └── discord_ops.py             # Discord ops notifications (webhook / bot REST)
     ├── Website/                       # FastAPI web application & background workers
     │   ├── app.py                     # Main FastAPI application instance & lifespan
     │   ├── config.py                  # Web application configuration
@@ -231,6 +232,11 @@ When the live poller sees a match go `post` (from any path: poll cycle, on-deman
 
 ### Live Poll Scheduling Contract
 `live_poller._poll_espn_for_dates(..., only_due=True)` (poller loop) fetches a competition only when `_competition_is_due`: **hot** (a game `in`, or a kickoff from 10 min before to 2.5 h after — ESPN `kickoff_utc` of in-memory games or pipeline kickoffs) every cycle, otherwise every `IDLE_COMP_POLL_SECONDS` (1800, env `BTS_IDLE_COMP_POLL_SECONDS`). The first cycle of a poll day and on-demand refreshes fetch everything. `_compute_poll_interval` reads the whole in-memory scoreboard (skipped competitions keep their kickoffs). From **noon ET** through end of day, `_poll_dates_for_cycle` also fetches **tomorrow's** ESPN scoreboard date so early kickoffs (listed on the next calendar day's board) show pre/live state the evening before. **`pre` games on a future ET calendar day** are kept in `_live_scores` only when kickoff is within `BTS_FUTURE_PRE_GAME_LEAD_SECONDS` (default 20 h), so cup ties (DFB-Pokal, etc.) are not listed a full day early while still appearing the night before kickoff. ESPN live parsing (`espn_parser._parse_espn_live_event`) stores true UTC in `kickoff_utc`, ET in `match_datetime_et`, and ET calendar date in `match_date` (the old `kickoff_utc` field incorrectly held an ET timestamp). In-memory and `/api/live-scores` competition keys are canonicalized via `config.canonical_live_score_competition` (e.g. `England/WSL` → `England/Women's Super League`; one entry per ESPN league id).
+
+### Discord Ops Notifications Contract
+- `shared/discord_ops.py` posts backend lifecycle embeds when `DISCORD_WEBHOOK_URL` and/or `DISCORD_BOT_TOKEN` + `DISCORD_CHANNEL_ID` / `DISCORD_OPS_USER_ID` are set. `DISCORD_OPS_ENABLED=0` mutes posts. Delivery never raises into the backend; unittest runs stay muted unless `BTS_DISCORD_OPS_ALLOW_IN_TESTS=1`.
+- `BackendServer` notifies **backend started** (boot / launchd restart), **backend stopped** (graceful shutdown, synchronous), pipeline **started / finished / skipped / timed out / failed to start**, memory-limit kills, scheduled skip when `PIPELINE_ENABLED=0`, and **fixture watcher** step failures. Inline website refresh (`predictions._run_full_pipeline_once`) posts the same start/finish pair.
+- Companion process `scripts/discord_ops_bot.py` answers `!bts ping|status|help` (prefix `DISCORD_COMMAND_PREFIX`) in `DISCORD_CHANNEL_ID` and polls `/api/health`. Two failed probes post **Backend unreachable**; recovery posts **Backend recovered**. `--poll-only` works with a webhook and no Gateway. Setup: `docs/DISCORD_OPS.md`.
 
 ### Fast Match Lookup Contract (`get_game_by_match_id`)
 When searching for a match by any ID or identifier string `mid`:
@@ -392,6 +398,7 @@ cd Beyond-the-Stats
 ./.venv2/bin/python -m unittest tests/test_backend_improvements.py
 ./.venv2/bin/python -m unittest tests/test_predict_match_core.py
 ./.venv2/bin/python -m unittest tests/test_espn_month_cache.py
+./.venv2/bin/python -m unittest tests/test_discord_ops.py
 ```
 
 ### C. Critical Rule: Date-Independent Tests
@@ -435,6 +442,7 @@ The project includes a unified CLI script [`startbts.py`](file:///Users/yitao/Bt
 | `python startbts refresh` | Triggers upcoming predictions refresh via `/api/refresh` or direct script execution. |
 | `python startbts stop` | Gracefully stops the background service. |
 | `python startbts --foreground` | Runs backend in the foreground for live debugging and console inspection. |
+| `python scripts/discord_ops_bot.py` | Discord ops bot: `!bts status` plus health polling for downtime alerts. `--test` sends one probe message. |
 
 ---
 
@@ -490,3 +498,4 @@ Before concluding your task, complete this checklist:
 | **2026-12-20** | Live Scores: WSL Dedup, Tomorrow Board & Bundesliga 2 | 1. `/api/live-scores` exposed duplicate women's blocks (`England/WSL` and `England/Women's Super League`); all in-memory keys now use `canonical_live_score_competition` (aliases map to `England/Women's Super League` / `United States/NWSL`). Removed duplicate `LIVE_SCORE_COMPETITIONS` entries per ESPN id.<br>2. Early kickoffs on ESPN's next ET scoreboard date (e.g. Nottingham Forest v Everton 9:00 AM ET Sunday on `dates=YYYYMMDD+1`) were missing the evening before; from noon ET the poller also fetches tomorrow's scoreboard and `_game_et_calendar_date` prefers `kickoff_utc` over `scoreboard_date` for sync keys.<br>3. `Germany/Bundesliga 2` moved to full in-play polling (`CORE_LIVE_POLL_COMPETITIONS`, removed from `REDUCED_POLLING_COMPETITIONS`). | Added `tests/test_live_scores_competition_keys.py`. |
 | **2026-12-20** | DFB-Pokal Early Listing, ESPN Kickoff Fields & Match Momentum | 1. Cup fixtures (DFB-Pokal) looked a calendar day early in `/api/live-scores` because tomorrow's scoreboard is polled from noon ET; `_keep_game_for_poll_window` now hides future-ET `pre` games until kickoff is within 20 h (`BTS_FUTURE_PRE_GAME_LEAD_SECONDS`).<br>2. `espn_parser._parse_espn_live_event` now sets `kickoff_utc` (ISO Z), `match_datetime_et`, and ET `match_date` from ESPN's UTC `event.date`.<br>3. `/api/match` guarantees `home_momentum` / `away_momentum` from recent form when analytics enrichment partially fails. | Updated `tests/test_live_poll_dates.py`, `tests/test_live_momentum.py`. |
 | **2026-12-20** | Real Standings: Game Dedupe & Alias Row Merge | 1. Completed-game dedupe keys use **ET calendar dates** from kickoff/UTC fields (`_game_et_calendar_date_for_key`) so the same ESPN fixture is not counted twice when CSV uses UTC midnight and SQLite uses ET.<br>2. `_collapse_games_by_match_id` runs after batch game load (one row per `match_id`, prefer `past_games` over CSV).<br>3. Sanitize step merges split alias table rows by **summing** P/W/D/L/GF/GA/Pts when stats differ (identical duplicates still collapse).<br>4. **`canonical_standings_competition`** merges alias buckets (`England/WSL` → `England/Women's Super League`); **`filter_games_for_standings_competition`** drops rows whose `competition` field does not match the table being built.<br>5. **Domestic single-table leagues** apply roster pairing (`_filter_games_to_known_roster`) so cup ties vs non-league opponents and mis-tagged continental matches do not affect league P/Pts. | Added `tests/test_standings_dedup.py`. |
+| **2026-12-22** | Discord Ops Bot for Backend Lifecycle Alerts | 1. Added `shared/discord_ops.py` (webhook and/or bot REST embeds) and hooked `BackendServer` start/stop, daily and manual pipeline runs, skips, timeouts, memory kills, and watcher failures.<br>2. Added `scripts/discord_ops_bot.py` for `!bts` commands and `/api/health` downtime watch (`--poll-only` / `--test`).<br>3. Documented setup in `docs/DISCORD_OPS.md` and `.env.example`; `startbts status` reports whether Discord ops is configured. | Added `tests/test_discord_ops.py`. |

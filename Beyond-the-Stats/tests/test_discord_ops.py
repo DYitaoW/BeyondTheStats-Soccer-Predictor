@@ -1,0 +1,202 @@
+"""Discord ops notifications: payload shaping, mute rules, and health watch."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+MAIN = ROOT / "main"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(MAIN) not in sys.path:
+    sys.path.insert(0, str(MAIN))
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+from shared import discord_ops
+import discord_ops_bot
+
+
+class DiscordOpsConfigTests(unittest.TestCase):
+    def test_disabled_without_credentials(self):
+        with mock.patch.dict(os.environ, {"DISCORD_OPS_ENABLED": "1"}, clear=False):
+            os.environ.pop("DISCORD_WEBHOOK_URL", None)
+            os.environ.pop("DISCORD_BOT_TOKEN", None)
+            os.environ.pop("DISCORD_CHANNEL_ID", None)
+            os.environ.pop("DISCORD_OPS_USER_ID", None)
+            os.environ.pop("BTS_DISCORD_OPS_ALLOW_IN_TESTS", None)
+            self.assertFalse(discord_ops.discord_ops_configured())
+            self.assertFalse(discord_ops.notify_ops_event("backend_started", "Backend started"))
+
+    def test_configured_with_webhook(self):
+        env = {
+            "DISCORD_OPS_ENABLED": "1",
+            "DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1/abc",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            self.assertTrue(discord_ops.discord_ops_configured())
+
+    def test_test_runner_mutes_delivery_by_default(self):
+        env = {
+            "DISCORD_OPS_ENABLED": "1",
+            "DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1/abc",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("BTS_DISCORD_OPS_ALLOW_IN_TESTS", None)
+            self.assertTrue(discord_ops._running_under_test_runner())
+            self.assertFalse(discord_ops.discord_ops_enabled())
+
+    def test_explicit_disable_wins(self):
+        env = {
+            "DISCORD_OPS_ENABLED": "0",
+            "DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1/abc",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            self.assertFalse(discord_ops.discord_ops_configured())
+
+
+class DiscordOpsPayloadTests(unittest.TestCase):
+    def test_embed_includes_fields_and_truncates(self):
+        payload = discord_ops.build_ops_payload(
+            title="Daily refresh finished",
+            description="ok",
+            level="ok",
+            fields={"Trigger": "scheduled", "Failed steps": "x" * 2000, "Empty": ""},
+        )
+        embed = payload["embeds"][0]
+        self.assertEqual(embed["title"], "Daily refresh finished")
+        names = [field["name"] for field in embed["fields"]]
+        self.assertIn("Trigger", names)
+        self.assertNotIn("Empty", names)
+        failed = next(field for field in embed["fields"] if field["name"] == "Failed steps")
+        self.assertLessEqual(len(failed["value"]), 1024)
+        self.assertTrue(failed["value"].endswith("…"))
+
+    def test_pipeline_labels(self):
+        self.assertEqual(
+            discord_ops.pipeline_event_label("scheduled", full_retrain=False),
+            "Daily refresh",
+        )
+        self.assertEqual(
+            discord_ops.pipeline_event_label("scheduled", full_retrain=True),
+            "Daily refresh (full model retrain)",
+        )
+        self.assertEqual(discord_ops.pipeline_event_label("api"), "Manual refresh")
+        self.assertEqual(discord_ops.pipeline_event_label("api-retrain", full_retrain=True), "Manual retrain")
+
+
+class DiscordOpsDeliveryTests(unittest.TestCase):
+    def test_webhook_post_when_allowed_in_tests(self):
+        env = {
+            "DISCORD_OPS_ENABLED": "1",
+            "DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1/abc",
+            "BTS_DISCORD_OPS_ALLOW_IN_TESTS": "1",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch.object(discord_ops, "_http_json", return_value=(204, None)) as http:
+                ok = discord_ops.notify_ops_event(
+                    "backend_started",
+                    "Backend started",
+                    wait=True,
+                    fields={"Host": "0.0.0.0:8000"},
+                )
+        self.assertTrue(ok)
+        http.assert_called()
+        args, kwargs = http.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertEqual(args[1], env["DISCORD_WEBHOOK_URL"])
+        self.assertEqual(kwargs["payload"]["embeds"][0]["title"], "Backend started")
+
+    def test_bot_channel_post_uses_bot_authorization(self):
+        env = {
+            "DISCORD_OPS_ENABLED": "1",
+            "DISCORD_BOT_TOKEN": "bot-token-value",
+            "DISCORD_CHANNEL_ID": "1234567890",
+            "BTS_DISCORD_OPS_ALLOW_IN_TESTS": "1",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("DISCORD_WEBHOOK_URL", None)
+            with mock.patch.object(discord_ops, "_http_json", return_value=(200, {"id": "1"})) as http:
+                ok = discord_ops.notify_ops_event("pipeline_finished", "Daily refresh finished", wait=True)
+        self.assertTrue(ok)
+        args, kwargs = http.call_args
+        self.assertIn("/channels/1234567890/messages", args[1])
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bot bot-token-value")
+
+
+class DiscordHealthWatchTests(unittest.TestCase):
+    def test_requires_two_failures_then_one_recovery(self):
+        watch = discord_ops.BackendHealthWatch(fail_threshold=2, recover_threshold=1)
+        self.assertIsNone(watch.observe(False))
+        self.assertEqual(watch.observe(False), "backend_unreachable")
+        self.assertIsNone(watch.observe(False))
+        self.assertEqual(watch.observe(True), "backend_recovered")
+        self.assertIsNone(watch.observe(True))
+
+    def test_status_message_for_healthy_and_down(self):
+        down = discord_ops.format_status_message({"ok": False, "error": "timed out"})
+        self.assertIn("unreachable", down)
+        up = discord_ops.format_status_message(
+            {
+                "ok": True,
+                "health": {"status": "healthy"},
+                "last_refresh_utc": "2026-12-22T07:00:00+00:00",
+                "pipeline": {
+                    "backend": {"trigger": "scheduled", "ok": True, "return_code": 0},
+                    "failed_steps": ["cups_refresh"],
+                },
+            }
+        )
+        self.assertIn("healthy", up)
+        self.assertIn("scheduled", up)
+        self.assertIn("cups_refresh", up)
+
+
+class DiscordBotCommandTests(unittest.TestCase):
+    def test_help_and_unknown_command(self):
+        with mock.patch.dict(os.environ, {"DISCORD_COMMAND_PREFIX": "!bts"}, clear=False):
+            self.assertIsNone(discord_ops_bot.handle_command("hello", "http://127.0.0.1:8000"))
+            help_text = discord_ops_bot.handle_command("!bts help", "http://127.0.0.1:8000")
+            self.assertIn("!bts status", help_text or "")
+            unknown = discord_ops_bot.handle_command("!bts nope", "http://127.0.0.1:8000")
+            self.assertIn("Unknown command", unknown or "")
+
+    def test_channel_allowlist(self):
+        env = {"DISCORD_CHANNEL_ID": "111", "DISCORD_OPS_USER_ID": "222"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            self.assertTrue(discord_ops_bot._message_allowed("111", "999", False))
+            self.assertFalse(discord_ops_bot._message_allowed("333", "999", False))
+            self.assertTrue(discord_ops_bot._message_allowed("dm", "222", True))
+            self.assertFalse(discord_ops_bot._message_allowed("dm", "999", True))
+
+
+class BackendNotifyHookTests(unittest.TestCase):
+    def test_notify_ops_swallows_import_or_send_errors(self):
+        from Backend.server import BackendConfig, BackendServer
+
+        server = BackendServer(BackendConfig(serve_website=False, enable_watcher=False))
+        with mock.patch("shared.discord_ops.notify_ops_event", side_effect=RuntimeError("boom")):
+            with mock.patch("Backend.server.LOG.exception"):
+                server._notify_ops("backend_started", "Backend started")
+
+    def test_pipeline_finished_posts_once(self):
+        from Backend.server import BackendConfig, BackendServer
+
+        server = BackendServer(BackendConfig(serve_website=False, enable_watcher=False))
+        proc = mock.Mock()
+        proc.returncode = 0
+        proc._bts_trigger = "scheduled"
+        proc._bts_full_retrain = False
+        with mock.patch.object(server, "_notify_ops") as notify:
+            server._notify_pipeline_finished(proc)
+            self.assertEqual(notify.call_count, 1)
+            self.assertEqual(notify.call_args[0][0], "pipeline_finished")
+            self.assertIn("finished", notify.call_args[0][1])
+
+
+if __name__ == "__main__":
+    unittest.main()
