@@ -184,6 +184,7 @@ class BackendServer:
         signal handlers internally).  The scheduler loop, watcher, and
         memory monitor all run in daemon background threads instead.
         """
+        self._ensure_discord_ops_bot()
         self._log_banner()
         self._notify_ops(
             "backend_started",
@@ -939,6 +940,25 @@ class BackendServer:
         if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
             self._scheduler_thread.join(timeout=5.0)
         LOG.info("[backend] shutdown complete")
+
+    def _ensure_discord_ops_bot(self) -> None:
+        """Start the Gateway command bot before the rest of backend boot.
+
+        Launchd restarts the backend without ``startbts``. Lifecycle posts
+        still go out over REST, but ``!bts`` commands need this process.
+        An already-running bot is left in place.
+        """
+        try:
+            from shared.discord_bot_process import (
+                ensure_discord_ops_bot,
+                should_manage_discord_ops_bot,
+            )
+
+            if not should_manage_discord_ops_bot():
+                return
+            ensure_discord_ops_bot(SP_DIR, printer=lambda message: LOG.info("%s", message))
+        except Exception:
+            LOG.exception("[discord] failed to start ops bot")
 
     def _notify_ops(
         self,

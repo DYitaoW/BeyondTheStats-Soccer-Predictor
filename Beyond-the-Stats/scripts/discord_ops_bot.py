@@ -337,12 +337,29 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
     async def on_message(message: discord.Message) -> None:
         if message.author.bot:
             return
+        content = message.content or ""
+        if not content.strip():
+            LOG.warning(
+                "[discord] received a message with empty content. "
+                "Enable Message Content Intent in the Discord Developer Portal."
+            )
+            return
         is_dm = message.guild is None
         if not _message_allowed(str(message.channel.id), str(message.author.id), is_dm):
+            if parse_command(content):
+                LOG.info(
+                    "[discord] ignored command %r from channel=%s author=%s",
+                    content,
+                    message.channel.id,
+                    message.author.id,
+                )
             return
-        reply = handle_command(message.content, api_base, author_id=str(message.author.id))
+        reply = handle_command(content, api_base, author_id=str(message.author.id))
         if reply:
+            LOG.info("[discord] command %r -> reply", parse_command(content))
             await message.channel.send(reply)
+        elif parse_command(content) is None:
+            return
         if parse_command(message.content) == "restart" and _admin_authorized(str(message.author.id)):
             result = spawn_backend_restart()
             if result.startswith("Could not") or result.startswith("Restart failed"):

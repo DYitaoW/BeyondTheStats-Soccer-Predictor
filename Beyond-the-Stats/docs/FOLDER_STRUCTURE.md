@@ -36,7 +36,7 @@ Beyond-the-Stats/
 | Daily loop / feed | `python main/Daily_Pipeline.py --once` |
 | Persistent backend | `python main/run_backend.py` (root shim: `python run_backend.py`) |
 | Website only | `python Website/app.py --port 8000` (uvicorn; gunicorn on Linux is configured inside `main/Backend/server.py`) |
-| Discord ops bot | `python scripts/discord_ops_bot.py` (see `docs/DISCORD_OPS.md`) |
+| Discord ops bot | `python startbts` starts it first; or `python scripts/discord_ops_bot.py` (see `docs/DISCORD_OPS.md`) |
 
 ## Output layout
 
