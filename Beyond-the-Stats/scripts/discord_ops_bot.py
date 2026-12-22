@@ -86,10 +86,10 @@ def _message_allowed(channel_id: str, author_id: str, is_dm: bool) -> bool:
 
 
 ADMIN_COMMANDS = {"restart", "refresh", "retrain", "pipeline", "logs"}
-PUBLIC_COMMANDS = {"ping", "status", "health", "lastrefresh", "last-refresh", "refreshed", "help", "?"}
+PUBLIC_COMMANDS = {"ping", "status", "health", "lastrefresh", "last-refresh", "refreshed", "help", "?", "nfl"}
 KNOWN_COMMANDS = ADMIN_COMMANDS | PUBLIC_COMMANDS
 DISCORD_MESSAGE_LIMIT = 1800
-SLOW_COMMANDS = {"status", "health", "lastrefresh", "last-refresh", "refreshed", "pipeline", "logs", "refresh", "retrain"}
+SLOW_COMMANDS = {"status", "health", "lastrefresh", "last-refresh", "refreshed", "pipeline", "logs", "refresh", "retrain", "nfl"}
 
 
 def parse_command(content: str) -> str | None:
@@ -264,9 +264,12 @@ def handle_command(content: str, api_base: str, author_id: str = "") -> str | No
             f"Commands: `/bts ping`, `/bts status`, `/bts lastrefresh`, `/bts help`.\n"
             f"Prefix fallback: `{prefix} ping`, `{prefix} status`, `{prefix} lastrefresh`, `{prefix} help`.\n"
             f"Admin (`DISCORD_OPS_USER_ID` only): `/bts restart`, `/bts refresh`, "
-            f"`/bts retrain`, `/bts pipeline`, `/bts logs`.\n"
+            f"`/bts retrain`, `/bts pipeline`, `/bts logs`, `/nfl refresh`, `/nfl retrain`.\n"
+            f"NFL: `/nfl status`, `/nfl matchup`, `/nfl team`, `/nfl tables`, `{prefix} nfl matchup BUF MIA`.\n"
             "A successful automatic daily refresh stays quiet. Failures and on-demand refreshes still post."
         )
+    if command == "nfl":
+        return _handle_nfl_command(content, api_base, author_id)
     if command == "ping":
         return f"pong · {now_et_label()}"
     if command in {"status", "health"}:
@@ -295,6 +298,185 @@ def handle_command(content: str, api_base: str, author_id: str = "") -> str | No
         if command == "logs":
             return read_recent_backend_logs(api_base)
     return f"Unknown command `{command}`. Try `{prefix} help`."
+
+
+def _nfl_args(content: str) -> list[str]:
+    prefix = _command_prefix()
+    text = (content or "").strip()
+    if text.lower().startswith(prefix.lower()):
+        text = text[len(prefix) :].strip()
+    parts = text.split()
+    if parts and parts[0].lower() == "nfl":
+        return parts[1:]
+    return parts
+
+
+def _handle_nfl_command(content: str, api_base: str, author_id: str = "") -> str:
+    args = _nfl_args(content)
+    action = (args[0].lower() if args else "status")
+    if action in {"help", "?"}:
+        return "NFL: `status`, `matchup <team> <team>`, `team <team>`, `tables [AFC|NFC] [East|North|South|West]`, `playoffs`, `pipeline`, `refresh`, `retrain`, `train` (ops user)."
+    if action == "status":
+        return _format_nfl_status(api_base)
+    if action == "team":
+        if len(args) < 2:
+            return "Usage: `nfl team BUF`"
+        return _format_nfl_team(api_base, args[1])
+    if action == "matchup":
+        if len(args) < 3:
+            return "Usage: `nfl matchup BUF MIA`"
+        return _format_nfl_matchup(api_base, args[1], args[2])
+    if action in {"tables", "table", "standings", "playoffs"}:
+        conference = args[1] if len(args) > 1 else ""
+        division = args[2] if len(args) > 2 else ""
+        if action == "playoffs" and not conference:
+            return _format_nfl_tables(api_base, playoffs_only=True)
+        return _format_nfl_tables(api_base, conference=conference, division=division)
+    if action == "pipeline":
+        return _format_nfl_pipeline(api_base)
+    if action in {"train", "retrain", "refresh"}:
+        if not _allowed_user_id():
+            return "Admin commands need `DISCORD_OPS_USER_ID` in `.env`."
+        if not _admin_authorized(author_id):
+            return "Admin commands are limited to the configured Discord ops user."
+        path = "/api/nfl/refresh" if action == "refresh" else "/api/nfl/retrain"
+        status, payload = post_backend_admin(api_base, path, timeout_s=180.0)
+        if isinstance(payload, dict) and payload.get("ok"):
+            if payload.get("queued"):
+                return f"NFL {action} queued. Soccer runs first if it is already running."
+            metrics = ((payload.get("train") or {}).get("metrics") or {})
+            accuracy = metrics.get("accuracy")
+            detail = ""
+            if accuracy is not None:
+                detail = f" Holdout accuracy {float(accuracy):.1%}."
+            return f"NFL {action} finished.{detail}"
+        return _format_admin_http(f"NFL {action}", status, payload)
+    return "Unknown NFL command. Try `nfl help`."
+
+
+def _fetch_nfl_json(api_base: str, path: str, timeout_s: float = 30.0) -> tuple[int, object]:
+    from shared.discord_ops import _http_json
+
+    base = (api_base or "http://127.0.0.1:8000").rstrip("/")
+    url = f"{base}{path if path.startswith('/') else '/' + path}"
+    try:
+        return _http_json("GET", url, timeout=timeout_s)
+    except Exception as exc:
+        return 0, {"ok": False, "error": str(exc)}
+
+
+def _format_nfl_pipeline(api_base: str) -> str:
+    status, payload = _fetch_nfl_json(api_base, "/api/nfl/pipeline")
+    if not isinstance(payload, dict) or payload.get("status") == "idle":
+        return "NFL pipeline has not run yet."
+    if not payload.get("ok"):
+        return _format_admin_http("NFL pipeline", status, payload)
+    metrics = ((payload.get("train") or {}).get("metrics") or {})
+    accuracy = metrics.get("accuracy")
+    leader = payload.get("playoff_leader") or {}
+    acc = "n/a" if accuracy is None else f"{float(accuracy):.1%}"
+    top = ""
+    if leader:
+        top = f" · top Super Bowl {leader.get('team')} {float(leader.get('super_bowl_pct') or 0):.0%}"
+    return (
+        f"NFL {payload.get('mode')} · season {payload.get('season')} · "
+        f"{payload.get('remaining_games')} games left · holdout {acc}{top}"
+    )
+
+
+def _format_nfl_status(api_base: str) -> str:
+    status, payload = _fetch_nfl_json(api_base, "/api/nfl/status")
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        return _format_admin_http("NFL status", status, payload)
+    counts = payload.get("counts") or {}
+    metrics = payload.get("metrics") or {}
+    accuracy = metrics.get("accuracy")
+    trained = payload.get("trained_at_utc") or "not trained"
+    acc_text = "n/a" if accuracy is None else f"{float(accuracy):.1%}"
+    return (
+        f"NFL season {payload.get('season', '?')} · model {trained}\n"
+        f"Games {counts.get('nfl_games', 0)} · player weeks {counts.get('nfl_player_week', 0)} · holdout accuracy {acc_text}"
+    )
+
+
+def _format_nfl_matchup(api_base: str, team_a: str, team_b: str) -> str:
+    from urllib.parse import quote
+
+    path = f"/api/nfl/matchup?team_a={quote(team_a)}&team_b={quote(team_b)}"
+    status, payload = _fetch_nfl_json(api_base, path)
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        return _format_admin_http("NFL matchup", status, payload)
+    home = payload.get("home") or {}
+    away = payload.get("away") or {}
+    scheduled = payload.get("scheduled") or {}
+    when = scheduled.get("gameday") or "no scheduled game; first team treated as home"
+    return _clip(
+        f"{payload.get('away_team')} at {payload.get('home_team')} ({when})\n"
+        f"{payload.get('home_team')} {home.get('probability', 0):.1%} · decimal {home.get('decimal')} · American {home.get('american')}\n"
+        f"{payload.get('away_team')} {away.get('probability', 0):.1%} · decimal {away.get('decimal')} · American {away.get('american')}\n"
+        f"{_qb_line(payload.get('home_team'), payload.get('home_qb'), payload.get('home_profile'))}\n"
+        f"{_qb_line(payload.get('away_team'), payload.get('away_qb'), payload.get('away_profile'))}"
+    )
+
+
+def _qb_line(team: str, qb: object, profile: object) -> str:
+    qb = qb if isinstance(qb, dict) else {}
+    profile = profile if isinstance(profile, dict) else {}
+    role = "backup" if qb.get("backup") else "starter"
+    injury = qb.get("injury_status") or "available"
+    name = qb.get("name") or "QB unknown"
+    return (
+        f"{team} {name} ({role}, {injury}) · "
+        f"off rank {profile.get('off_rank', '?')} · def rank {profile.get('def_rank', '?')}"
+    )
+
+
+def _format_nfl_team(api_base: str, team: str) -> str:
+    from urllib.parse import quote
+
+    status, payload = _fetch_nfl_json(api_base, f"/api/nfl/team?team={quote(team)}")
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        return _format_admin_http("NFL team", status, payload)
+    profile = payload.get("profile") or {}
+    qb = payload.get("qb") or {}
+    role = "backup" if qb.get("backup") else "starter"
+    return (
+        f"{payload.get('team')} · {payload.get('season')}\n"
+        f"Offense rank {profile.get('off_rank')} · EPA/game {float(profile.get('off_epa') or 0):.2f} · "
+        f"PF/game {float(profile.get('points_for') or 0):.1f}\n"
+        f"Defense rank {profile.get('def_rank')} · EPA allowed/game {float(profile.get('def_epa') or 0):.2f} · "
+        f"PA/game {float(profile.get('points_against') or 0):.1f}\n"
+        f"QB {qb.get('name') or 'unknown'} ({role}, {qb.get('injury_status') or 'available'})"
+    )
+
+
+def _format_nfl_tables(api_base: str, conference: str = "", division: str = "", playoffs_only: bool = False) -> str:
+    from urllib.parse import urlencode
+
+    query = {"runs": "800"}
+    if conference:
+        query["conference"] = conference
+    if division:
+        query["division"] = division
+    status, payload = _fetch_nfl_json(api_base, "/api/nfl/tables?" + urlencode(query), timeout_s=60.0)
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        return _format_admin_http("NFL tables", status, payload)
+    lines = [f"NFL {payload.get('season')} · {payload.get('simulation_runs')} sims · {payload.get('remaining_games')} games left"]
+    if playoffs_only:
+        for row in (payload.get("playoff_odds") or [])[:14]:
+            lines.append(
+                f"{row['team']} playoffs {row['playoff_pct']:.0%} · conf {row['conference_pct']:.0%} · SB {row['super_bowl_pct']:.0%}"
+            )
+        return _clip("\n".join(lines))
+    for conf, block in (payload.get("conferences") or {}).items():
+        lines.append(conf)
+        divisions = block.get("divisions") or {}
+        for div, rows in divisions.items():
+            bits = []
+            for row in rows:
+                bits.append(f"{row['team']} {row['w']}-{row['l']}-{row['t']} PO {row['playoff_pct']:.0%}")
+            lines.append(f"{div}: " + " · ".join(bits))
+    return _clip("\n".join(lines))
 
 
 def _watch_loop(api_base: str, interval_s: float, stop: threading.Event) -> None:
@@ -582,7 +764,71 @@ def _register_slash_commands(tree: object, api_base: str) -> None:
         async def logs(self, interaction: discord.Interaction) -> None:
             await self._reply(interaction, "logs")
 
+    class NflGroup(app_commands.Group):
+        def __init__(self) -> None:
+            super().__init__(name="nfl", description="NFL training, matchup odds, and tables")
+
+        async def _reply(self, interaction: discord.Interaction, command: str) -> None:
+            is_dm = interaction.guild is None
+            channel_id = str(interaction.channel_id or "")
+            author_id = str(interaction.user.id)
+            if not _message_allowed(channel_id, author_id, is_dm):
+                await interaction.response.send_message(
+                    "This bot only answers in the configured ops channel.",
+                    ephemeral=True,
+                )
+                return
+            await interaction.response.defer(thinking=True)
+            reply = handle_command(f"{_command_prefix()} nfl {command}", api_base, author_id=author_id) or "No response."
+            await interaction.followup.send(_clip(reply))
+
+        @app_commands.command(name="status", description="NFL store and model status")
+        async def status(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "status")
+
+        @app_commands.command(name="refresh", description="Refresh NFL data after soccer is idle")
+        async def refresh(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "refresh")
+
+        @app_commands.command(name="retrain", description="Force an NFL retrain after soccer is idle")
+        async def retrain(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "retrain")
+
+        @app_commands.command(name="train", description="Force an NFL retrain after soccer is idle")
+        async def train(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "train")
+
+        @app_commands.command(name="pipeline", description="Last NFL pipeline result")
+        async def pipeline(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "pipeline")
+
+        @app_commands.command(name="matchup", description="Head-to-head win odds for two NFL teams")
+        @app_commands.describe(team_a="First team, such as BUF or Bills", team_b="Second team, such as MIA or Dolphins")
+        async def matchup(self, interaction: discord.Interaction, team_a: str, team_b: str) -> None:
+            await self._reply(interaction, f"matchup {team_a} {team_b}")
+
+        @app_commands.command(name="team", description="Team offense, defense, rank, and quarterback")
+        @app_commands.describe(team="Team abbreviation or nickname, such as BUF or Bills")
+        async def team(self, interaction: discord.Interaction, team: str) -> None:
+            await self._reply(interaction, f"team {team}")
+
+        @app_commands.command(name="tables", description="Conference, division, and playoff odds")
+        @app_commands.describe(conference="AFC or NFC", division="East, North, South, or West")
+        async def tables(
+            self,
+            interaction: discord.Interaction,
+            conference: str = "",
+            division: str = "",
+        ) -> None:
+            extra = " ".join(part for part in (conference, division) if part)
+            await self._reply(interaction, f"tables {extra}".strip())
+
+        @app_commands.command(name="playoffs", description="Playoff and Super Bowl odds")
+        async def playoffs(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "playoffs")
+
     tree.add_command(BtsGroup())
+    tree.add_command(NflGroup())
 
 
 def send_test_message() -> int:

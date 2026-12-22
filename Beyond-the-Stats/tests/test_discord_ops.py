@@ -321,12 +321,17 @@ class DiscordBotCommandTests(unittest.TestCase):
         tree = app_commands.CommandTree(client)
         discord_ops_bot._register_slash_commands(tree, "http://127.0.0.1:8000")
         names = sorted(command.name for command in tree.get_commands())
-        self.assertEqual(names, ["bts"])
-        group = tree.get_commands()[0]
+        self.assertEqual(names, ["bts", "nfl"])
+        group = next(command for command in tree.get_commands() if command.name == "bts")
         child_names = sorted(child.name for child in group.commands)
         self.assertEqual(
             child_names,
             ["help", "lastrefresh", "logs", "ping", "pipeline", "refresh", "restart", "retrain", "status"],
+        )
+        nfl_group = next(command for command in tree.get_commands() if command.name == "nfl")
+        self.assertEqual(
+            sorted(child.name for child in nfl_group.commands),
+            ["matchup", "pipeline", "playoffs", "refresh", "retrain", "status", "tables", "team", "train"],
         )
 
     def test_lastrefresh_is_public_and_formats_eastern_time(self):
@@ -361,6 +366,39 @@ class DiscordBotCommandTests(unittest.TestCase):
             os.environ.pop("DISCORD_OPS_USER_ID", None)
             reply = discord_ops_bot.handle_command("!bts refresh", "http://127.0.0.1:8000", author_id="222")
             self.assertIn("DISCORD_OPS_USER_ID", reply or "")
+
+    def test_nfl_matchup_command_formats_odds(self):
+        payload = {
+            "ok": True,
+            "home_team": "MIA",
+            "away_team": "BUF",
+            "scheduled": {"gameday": "2026-09-14"},
+            "home": {"probability": 0.4, "decimal": 2.5, "american": 150},
+            "away": {"probability": 0.6, "decimal": 1.667, "american": -150},
+        }
+        with mock.patch.dict(os.environ, {"DISCORD_COMMAND_PREFIX": "!bts"}, clear=False):
+            with mock.patch.object(discord_ops_bot, "_fetch_nfl_json", return_value=(200, payload)):
+                reply = discord_ops_bot.handle_command("!bts nfl matchup Bills Dolphins", "http://127.0.0.1:8000")
+        self.assertIn("BUF at MIA", reply or "")
+        self.assertIn("American -150", reply or "")
+
+    def test_nfl_train_requires_ops_user(self):
+        env = {"DISCORD_COMMAND_PREFIX": "!bts", "DISCORD_OPS_USER_ID": "222"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            denied = discord_ops_bot.handle_command(
+                "!bts nfl train", "http://127.0.0.1:8000", author_id="999"
+            )
+            self.assertIn("limited to the configured Discord ops user", denied or "")
+            with mock.patch.object(
+                discord_ops_bot,
+                "post_backend_admin",
+                return_value=(200, {"ok": True, "train": {"metrics": {"accuracy": 0.63, "holdout_season": 2026}}}),
+            ) as post:
+                allowed = discord_ops_bot.handle_command(
+                    "!bts nfl train", "http://127.0.0.1:8000", author_id="222"
+                )
+        post.assert_called_once_with("http://127.0.0.1:8000", "/api/nfl/retrain", timeout_s=180.0)
+        self.assertIn("NFL train", allowed or "")
 
     def test_refresh_posts_admin_route(self):
         env = {"DISCORD_COMMAND_PREFIX": "!bts", "DISCORD_OPS_USER_ID": "222"}

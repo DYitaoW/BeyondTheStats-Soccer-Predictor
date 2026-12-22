@@ -179,6 +179,7 @@ def restart_launchd_service(app_dir: Path) -> bool:
         time.sleep(1.0)
 
     if healthy:
+        queue_nfl_after_soccer(app_dir)
         print("\n========================================================")
         print("  Backend is UP and healthy on port 8000!")
         print("  API Health: http://localhost:8000/api/health")
@@ -295,6 +296,39 @@ def run_foreground(app_dir: Path) -> None:
         stop_discord_ops_bot(app_dir)
 
 
+def _queue_nfl_retrain(app_dir: Path) -> None:
+    token = _env_value(app_dir, "MUTATION_API_TOKEN")
+    url = "http://127.0.0.1:8000/api/nfl/retrain"
+    headers = {"User-Agent": "startbts/1.0", "Content-Type": "application/json"}
+    if token:
+        headers["X-Admin-Token"] = token
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=b"{}", headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+        print(f"[+] NFL retrain queued after soccer: {body[:180]}")
+    except Exception as exc:
+        print(f"[!] Could not queue NFL retrain: {exc}")
+
+
+def queue_nfl_after_soccer(app_dir: Path) -> None:
+    """Ask the backend to run NFL after any soccer pipeline already in progress."""
+    token = _env_value(app_dir, "MUTATION_API_TOKEN")
+    url = "http://127.0.0.1:8000/api/nfl/refresh"
+    headers = {"User-Agent": "startbts/1.0", "Content-Type": "application/json"}
+    if token:
+        headers["X-Admin-Token"] = token
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=b"{}", headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+        print(f"[+] NFL refresh queued after soccer: {body[:180]}")
+    except Exception as exc:
+        print(f"[!] Could not queue NFL refresh: {exc}")
+
+
 def trigger_pipeline_refresh(app_dir: Path) -> None:
     """Trigger a fast pipeline refresh (updates upcoming predictions with new mappings)."""
     env_file = app_dir / ".env"
@@ -351,6 +385,9 @@ def main() -> int:
         return 0
     elif cmd in ("refresh", "--refresh", "pipeline", "--pipeline", "sync"):
         trigger_pipeline_refresh(app_dir)
+        return 0
+    elif cmd in ("nfl-refresh", "nfl-retrain"):
+        queue_nfl_after_soccer(app_dir) if cmd == "nfl-refresh" else _queue_nfl_retrain(app_dir)
         return 0
     elif cmd in ("status", "--status", "-s"):
         print_status(app_dir)

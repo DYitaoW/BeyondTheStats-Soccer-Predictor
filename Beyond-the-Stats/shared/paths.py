@@ -101,6 +101,12 @@ OUTPUT_UPCOMING_DIR = OUTPUT_DIR / "Upcoming"
 OUTPUT_STATUS_DIR = OUTPUT_DIR / "Status"
 OUTPUT_LOGS_DIR = OUTPUT_DIR / "Logs"
 OUTPUT_CACHE_DIR = OUTPUT_DIR / "Cache"
+# NFL artifacts stay outside the soccer store and prediction trees.
+NFL_OUTPUT_DIR = OUTPUT_DIR / "NFL"
+NFL_STORE_FILE = NFL_OUTPUT_DIR / "nfl_store.db"
+NFL_CACHE_DIR = NFL_OUTPUT_DIR / "cache"
+NFL_MODEL_FILE = NFL_OUTPUT_DIR / "nfl_model.joblib"
+NFL_PIPELINE_STATUS_FILE = NFL_OUTPUT_DIR / "pipeline_status.json"
 
 # Convenience aliases used by Daily_Pipeline / Run_All_Pipeline
 FILES_DIR = EUROPE_FILES_DIR  # historical name: global/europe scripts
@@ -393,6 +399,7 @@ TEST_OUTPUT_DIR: Path | None = None
 def _isolate_outputs_for_tests() -> None:
     global TEST_OUTPUT_DIR, STANDINGS_CACHE_FILE, LEAGUE_LEADERS_CACHE_FILE
     global OUTPUT_LEAGUE_DATA_DIR, OUTPUT_CUP_DATA_DIR, OUTPUT_CACHE_DIR, POINTS_ADJUSTMENTS_FILE
+    global NFL_OUTPUT_DIR, NFL_STORE_FILE, NFL_CACHE_DIR, NFL_MODEL_FILE, NFL_PIPELINE_STATUS_FILE
     import atexit
     import shutil
     import tempfile
@@ -406,6 +413,11 @@ def _isolate_outputs_for_tests() -> None:
     OUTPUT_LEAGUE_DATA_DIR = TEST_OUTPUT_DIR / "LeagueData"
     OUTPUT_CUP_DATA_DIR = TEST_OUTPUT_DIR / "CupData"
     OUTPUT_CACHE_DIR = TEST_OUTPUT_DIR / "Cache"
+    NFL_OUTPUT_DIR = TEST_OUTPUT_DIR / "NFL"
+    NFL_STORE_FILE = NFL_OUTPUT_DIR / "nfl_store.db"
+    NFL_CACHE_DIR = NFL_OUTPUT_DIR / "cache"
+    NFL_MODEL_FILE = NFL_OUTPUT_DIR / "nfl_model.joblib"
+    NFL_PIPELINE_STATUS_FILE = NFL_OUTPUT_DIR / "pipeline_status.json"
     # Tests read the real adjustments (copy) but never rewrite the tracked file.
     real_adjustments = POINTS_ADJUSTMENTS_FILE
     POINTS_ADJUSTMENTS_FILE = TEST_OUTPUT_DIR / "team_points_adjustments.json"

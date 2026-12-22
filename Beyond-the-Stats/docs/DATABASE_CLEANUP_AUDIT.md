@@ -58,3 +58,5 @@ Before NFL or another sport writes here, decide whether new rows share these tab
 
 1. Leave JSON dual-write and `cleanup_canonical_team_names` in place until the JSON readers are retired on purpose.
 2. Only then design the multi-sport schema.
+
+NFL history is stored separately in `Output/NFL/nfl_store.db`. It does not add tables to `bts_store.db`.

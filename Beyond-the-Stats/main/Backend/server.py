@@ -172,6 +172,9 @@ class BackendServer:
         self._pipeline_full_retrain: bool = False
         self._pipeline_timeout_hit: bool = False
         self._pipeline_kill_reason: Optional[str] = None
+        self._nfl_proc: Optional[subprocess.Popen] = None
+        self._nfl_pending: Optional[dict] = None
+        self._nfl_started_monotonic: Optional[float] = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -221,6 +224,9 @@ class BackendServer:
                 self.config.daily_refresh_minute,
                 self.config.daily_refresh_tz,
             )
+        # NFL always waits until soccer is idle. startbts and launchd both
+        # reach this path; soccer keeps the higher nice value and runs first.
+        self.request_nfl_pipeline(trigger="startup", retrain=False)
 
         self._scheduler_thread = threading.Thread(
             target=self._scheduler_loop, name="daily-scheduler", daemon=True
@@ -321,6 +327,7 @@ class BackendServer:
             import app as website_app
 
             website_app.app.config["_backend_refresh"] = self._run_pipeline_in_background
+            website_app.app.config["_backend_nfl"] = self.request_nfl_pipeline
             options["post_worker_init"] = lambda _worker: (
                 _warm_website_caches(),
             )
@@ -345,6 +352,7 @@ class BackendServer:
             return
 
         website_app.app.config["_backend_refresh"] = self._run_pipeline_in_background
+        website_app.app.config["_backend_nfl"] = self.request_nfl_pipeline
         try:
             _warm_website_caches()
         except Exception:
@@ -709,6 +717,7 @@ class BackendServer:
             # Always unlock so a crash during status/cache updates cannot
             # permanently block scheduled runs.
             self._release_lock()
+            self._start_pending_nfl()
 
     def _any_model_cache_missing(self) -> bool:
         """Return True when any enabled sub-pipeline has no loadable model cache file."""
@@ -985,15 +994,149 @@ class BackendServer:
             # Wait for completion (or up to timeout) so we don't fire
             # another scheduled run while the previous is still going.
             self._wait_for_pipeline(timeout_s=self.config.pipeline_timeout_s)
+            self.request_nfl_pipeline(trigger="scheduled", retrain=is_model_day)
+            self._wait_for_nfl(timeout_s=1800)
+
+    def _soccer_pipeline_running(self) -> bool:
+        proc = self._pipeline_proc
+        return proc is not None and proc.poll() is None
+
+    def request_nfl_pipeline(self, trigger: str = "manual", retrain: bool = False) -> bool:
+        """Queue or start the NFL job. Soccer always runs first when both are requested."""
+        if os.environ.get("NFL_PIPELINE_ENABLED", "1").strip().lower() not in {"1", "true", "yes"}:
+            LOG.info("[nfl] NFL_PIPELINE_ENABLED=0 — skipping trigger=%s", trigger)
+            return False
+        self._reap_nfl()
+        pending_retrain = bool(retrain) or bool((self._nfl_pending or {}).get("retrain"))
+        if self._soccer_pipeline_running():
+            self._nfl_pending = {"trigger": trigger, "retrain": pending_retrain}
+            LOG.info("[nfl] soccer pipeline is running; NFL queued trigger=%s retrain=%s", trigger, pending_retrain)
+            return True
+        if self._nfl_proc is not None and self._nfl_proc.poll() is None:
+            if pending_retrain and not getattr(self._nfl_proc, "_bts_retrain", False):
+                self._nfl_pending = {"trigger": trigger, "retrain": True}
+            LOG.info("[nfl] already running; request noted trigger=%s", trigger)
+            return True
+        return self._start_nfl_pipeline(trigger=trigger, retrain=pending_retrain)
+
+    def _start_pending_nfl(self) -> None:
+        pending = self._nfl_pending
+        if not pending or self._soccer_pipeline_running():
+            return
+        self._nfl_pending = None
+        self._start_nfl_pipeline(trigger=str(pending.get("trigger") or "queued"), retrain=bool(pending.get("retrain")))
+
+    def _start_nfl_pipeline(self, *, trigger: str, retrain: bool) -> bool:
+        cmd = [sys.executable, "-m", "nfl", "pipeline", "--mode", "retrain" if retrain else "refresh", "--trigger", trigger]
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+        popen_kwargs = {
+            "cwd": str(SP_DIR),
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "env": env,
+            "start_new_session": True,
+        }
+        if sys.platform != "win32":
+            # Soccer uses nice 5. NFL yields so a soccer run keeps priority.
+            nice_val = int(os.getenv("NFL_PIPELINE_NICE", "10"))
+            popen_kwargs["preexec_fn"] = lambda: os.nice(nice_val)
+        try:
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+        except Exception:
+            LOG.exception("[nfl] failed to start")
+            self._notify_ops("nfl_pipeline_failed", "NFL pipeline failed to start", level="error", fields={"Trigger": trigger})
+            return False
+        proc._bts_trigger = trigger  # type: ignore[attr-defined]
+        proc._bts_retrain = retrain  # type: ignore[attr-defined]
+        self._nfl_proc = proc
+        self._nfl_started_monotonic = time.monotonic()
+        LOG.info("[nfl] starting trigger=%s retrain=%s pid=%s", trigger, retrain, proc.pid)
+        self._notify_ops(
+            "nfl_pipeline_started",
+            "NFL retrain started" if retrain else "NFL refresh started",
+            description="NFL runs after soccer. A second message follows when it finishes.",
+            level="info",
+            fields={"Trigger": trigger, "Retrain": str(retrain), "PID": str(proc.pid)},
+        )
+
+        def _reader():
+            try:
+                for line in iter(proc.stdout.readline, ""):
+                    LOG.info("[nfl] %s", line.rstrip("\n\r"))
+            except Exception:
+                LOG.exception("[nfl] output reader failed")
+
+        threading.Thread(target=_reader, name="nfl-pipeline-log", daemon=True).start()
+        return True
+
+    def _reap_nfl(self) -> None:
+        proc = self._nfl_proc
+        if proc is None:
+            return
+        if proc.poll() is None:
+            return
+        self._nfl_done(proc)
+        self._nfl_proc = None
+        self._start_pending_nfl()
+
+    def _wait_for_nfl(self, timeout_s: int) -> None:
+        proc = self._nfl_proc
+        if proc is None:
+            return
+        deadline = time.monotonic() + timeout_s
+        while proc.poll() is None and time.monotonic() < deadline and not self._stop.is_set():
+            self._stop.wait(timeout=5.0)
+        self._reap_nfl()
+
+    def _nfl_done(self, proc: subprocess.Popen) -> None:
+        trigger = str(getattr(proc, "_bts_trigger", "unknown") or "unknown")
+        retrain = bool(getattr(proc, "_bts_retrain", False))
+        rc = proc.returncode
+        status = {}
+        try:
+            status_file = _paths.NFL_PIPELINE_STATUS_FILE
+            if status_file.is_file():
+                status = json.loads(status_file.read_text(encoding="utf-8"))
+        except Exception:
+            LOG.exception("[nfl] could not read pipeline status")
+        ok = rc == 0 and bool(status.get("ok", rc == 0))
+        metrics = ((status.get("train") or {}).get("metrics") or {})
+        leader = status.get("playoff_leader") or {}
+        fields = {
+            "Trigger": trigger,
+            "Mode": "retrain" if retrain else "refresh",
+            "Return code": rc,
+            "Season": status.get("season"),
+            "Games left": status.get("remaining_games"),
+        }
+        if metrics.get("accuracy") is not None:
+            fields["Holdout accuracy"] = f"{float(metrics['accuracy']):.1%}"
+        if leader:
+            fields["Top Super Bowl"] = f"{leader.get('team')} {float(leader.get('super_bowl_pct') or 0):.0%}"
+        if status.get("error"):
+            fields["Error"] = str(status.get("error"))[:500]
+        if self._nfl_started_monotonic is not None:
+            fields["Duration"] = f"{(time.monotonic() - self._nfl_started_monotonic) / 60.0:.1f} min"
+        self._notify_ops(
+            "nfl_pipeline_finished",
+            "NFL pipeline finished" if ok else "NFL pipeline failed",
+            description="NFL refresh completed after soccer." if ok else "NFL refresh did not complete.",
+            level="ok" if ok else "error",
+            fields=fields,
+        )
+        self._nfl_started_monotonic = None
 
     def _reap_pipeline(self) -> None:
         proc = self._pipeline_proc
         if proc is None:
+            self._reap_nfl()
             return
         rc = proc.poll()
         if rc is not None:
             self._pipeline_done(proc)
             self._pipeline_proc = None
+        self._reap_nfl()
 
     def _wait_for_pipeline(self, timeout_s: int) -> None:
         proc = self._pipeline_proc
@@ -1028,6 +1171,9 @@ class BackendServer:
         if self._memory_monitor is not None:
             self._memory_monitor.stop()
         self._kill_pipeline_blocking()
+        nfl_proc = self._nfl_proc
+        if nfl_proc is not None and nfl_proc.poll() is None:
+            nfl_proc.terminate()
         if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
             self._scheduler_thread.join(timeout=5.0)
         LOG.info("[backend] shutdown complete")
