@@ -237,6 +237,7 @@ When the live poller sees a match go `post` (from any path: poll cycle, on-deman
 - `shared/discord_ops.py` posts backend lifecycle embeds when `DISCORD_WEBHOOK_URL` and/or `DISCORD_BOT_TOKEN` + `DISCORD_CHANNEL_ID` / `DISCORD_OPS_USER_ID` are set. `DISCORD_OPS_ENABLED=0` mutes posts. Delivery never raises into the backend; unittest runs stay muted unless `BTS_DISCORD_OPS_ALLOW_IN_TESTS=1`.
 - `BackendServer` notifies **backend started** (boot / launchd restart), **backend stopped** (graceful shutdown, synchronous), pipeline **started / finished / skipped / timed out / failed to start**, memory-limit kills, scheduled skip when `PIPELINE_ENABLED=0`, and **fixture watcher** step failures. Inline website refresh (`predictions._run_full_pipeline_once`) posts the same start/finish pair.
 - Companion process `scripts/discord_ops_bot.py` answers `!bts ping|status|help` (prefix `DISCORD_COMMAND_PREFIX`) in `DISCORD_CHANNEL_ID` and polls `/api/health`. Two failed probes post **Backend unreachable**; recovery posts **Backend recovered**. `--poll-only` works with a webhook and no Gateway. Setup: `docs/DISCORD_OPS.md`.
+- `startbts` starts that companion after a backend reload (`start_discord_ops_bot`): bot token → full bot, webhook only → `--poll-only`. PID/log live in `Output/Logs/discord_ops_bot.pid` and `discord_ops_bot.log`. `startbts stop` and `--foreground` shutdown stop it.
 
 ### Fast Match Lookup Contract (`get_game_by_match_id`)
 When searching for a match by any ID or identifier string `mid`:
@@ -399,6 +400,7 @@ cd Beyond-the-Stats
 ./.venv2/bin/python -m unittest tests/test_predict_match_core.py
 ./.venv2/bin/python -m unittest tests/test_espn_month_cache.py
 ./.venv2/bin/python -m unittest tests/test_discord_ops.py
+./.venv2/bin/python -m unittest tests/test_startbts_discord_ops.py
 ```
 
 ### C. Critical Rule: Date-Independent Tests
@@ -436,13 +438,13 @@ The project includes a unified CLI script [`startbts.py`](file:///Users/yitao/Bt
 
 | Command | Action |
 |---|---|
-| `python startbts` | Reloads / restarts the backend service (via macOS launchd `com.beyondthestats.backend`) and checks health on port 8000. |
-| `python startbts status` | Displays launchd service state, API health check (`/api/health`), and recent log activity. |
+| `python startbts` | Reloads / restarts the backend service (via macOS launchd `com.beyondthestats.backend`) and checks health on port 8000. Also starts the Discord ops bot when `.env` has a webhook or bot token. |
+| `python startbts status` | Displays launchd service state, API health check (`/api/health`), Discord bot process state, and recent log activity. |
 | `python startbts logs` | Tails live service logs from `Output/Logs/launchd_stderr.log`. |
 | `python startbts refresh` | Triggers upcoming predictions refresh via `/api/refresh` or direct script execution. |
-| `python startbts stop` | Gracefully stops the background service. |
-| `python startbts --foreground` | Runs backend in the foreground for live debugging and console inspection. |
-| `python scripts/discord_ops_bot.py` | Discord ops bot: `!bts status` plus health polling for downtime alerts. `--test` sends one probe message. |
+| `python startbts stop` | Gracefully stops the background backend and the Discord ops bot. |
+| `python startbts --foreground` | Runs backend in the foreground for live debugging and console inspection, and starts the Discord bot for that session. |
+| `python scripts/discord_ops_bot.py` | Discord ops bot: `!bts status` plus health polling for downtime alerts. `--test` sends one probe message. `startbts` starts this automatically when configured. |
 
 ---
 
@@ -500,3 +502,4 @@ Before concluding your task, complete this checklist:
 | **2026-12-20** | Upcoming ESPN Match Ids for the 7-Day Window | 1. `/api/upcoming` attaches ESPN `match_id` for fixtures from today through seven days ahead (ET), matching the insights window; previously the id was copied only from the live board.<br>2. Midnight-UTC placeholder rows (e.g. Famalicao–Porto, Ath Bilbao–Betis listed a day early with `sync_key` on the previous evening) move onto the ESPN Eastern kickoff and dedupe with the correctly dated prediction.<br>3. Scoreboard status/score is applied when the poller missed the competition; poller discovery now also reads SQLite upcoming rows so cup slates such as Coupe de France are polled. | Added `tests/test_upcoming_match_keys.py`. |
 | **2026-12-20** | Real Standings: Game Dedupe & Alias Row Merge | 1. Completed-game dedupe keys use **ET calendar dates** from kickoff/UTC fields (`_game_et_calendar_date_for_key`) so the same ESPN fixture is not counted twice when CSV uses UTC midnight and SQLite uses ET.<br>2. `_collapse_games_by_match_id` runs after batch game load (one row per `match_id`, prefer `past_games` over CSV).<br>3. Sanitize step merges split alias table rows by **summing** P/W/D/L/GF/GA/Pts when stats differ (identical duplicates still collapse).<br>4. **`canonical_standings_competition`** merges alias buckets (`England/WSL` → `England/Women's Super League`); **`filter_games_for_standings_competition`** drops rows whose `competition` field does not match the table being built.<br>5. **Domestic single-table leagues** apply roster pairing (`_filter_games_to_known_roster`) so cup ties vs non-league opponents and mis-tagged continental matches do not affect league P/Pts. | Added `tests/test_standings_dedup.py`. |
 | **2026-12-22** | Discord Ops Bot for Backend Lifecycle Alerts | 1. Added `shared/discord_ops.py` (webhook and/or bot REST embeds) and hooked `BackendServer` start/stop, daily and manual pipeline runs, skips, timeouts, memory kills, and watcher failures.<br>2. Added `scripts/discord_ops_bot.py` for `!bts` commands and `/api/health` downtime watch (`--poll-only` / `--test`).<br>3. Documented setup in `docs/DISCORD_OPS.md` and `.env.example`; `startbts status` reports whether Discord ops is configured. | Added `tests/test_discord_ops.py`. |
+| **2026-12-22** | startbts Starts the Discord Ops Bot | 1. `python startbts` now starts `scripts/discord_ops_bot.py` after the backend reload when `.env` has a bot token, or `--poll-only` when only a webhook is set.<br>2. `startbts stop` and `--foreground` shutdown stop the bot. Status reports the bot pid. PID and log: `Output/Logs/discord_ops_bot.pid` / `discord_ops_bot.log`. | Added `tests/test_startbts_discord_ops.py`. |
