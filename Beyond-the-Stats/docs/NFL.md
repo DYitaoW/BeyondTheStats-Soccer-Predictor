@@ -45,4 +45,18 @@ cd Beyond-the-Stats
 ./.venv2/bin/python -m nfl predict BUF MIA
 ```
 
+## Pipeline order
+
+The NFL job runs after the soccer pipeline. Soccer keeps the higher process priority. If soccer is already running, NFL waits and starts when soccer finishes.
+
+`python startbts` queues an NFL refresh after the backend is healthy. The backend does the same on boot, including launchd restarts. A daily soccer run is followed by an NFL refresh, or an NFL retrain on soccer model days.
+
+Manual controls:
+
+- `POST /api/nfl/refresh` and `POST /api/nfl/retrain` (admin token)
+- `python startbts nfl-refresh` and `python startbts nfl-retrain`
+- Discord `/nfl refresh`, `/nfl retrain`, and `/nfl pipeline`
+
+The backend posts NFL start and finish results to Discord, including holdout accuracy and the current Super Bowl leader.
+
 Live ESPN polling is not part of this step.

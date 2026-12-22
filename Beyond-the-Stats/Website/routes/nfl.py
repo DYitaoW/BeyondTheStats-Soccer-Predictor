@@ -1,6 +1,8 @@
 """NFL testing routes: on-demand training, matchup odds, and season tables."""
 from __future__ import annotations
 
+import json
+
 from .compat import Blueprint, jsonify, request
 from .helpers import mutation_authorized
 
@@ -84,13 +86,55 @@ def api_nfl_tables():
     return jsonify(payload)
 
 
+def _queue_nfl(retrain: bool):
+    if not mutation_authorized():
+        return jsonify({"ok": False, "error": "Unauthorized"}), 401
+    hook = current_app_nfl_hook()
+    if callable(hook):
+        started = hook(trigger="api-retrain" if retrain else "api", retrain=retrain)
+        if not started:
+            return jsonify({"ok": False, "queued": False, "error": "NFL pipeline could not start."}), 409
+        return jsonify({"ok": True, "queued": True, "mode": "backend", "retrain": retrain})
+    from nfl.pipeline import run_pipeline
+
+    result = run_pipeline(retrain=retrain, trigger="api")
+    return jsonify(result), (200 if result.get("ok") else 500)
+
+
+def current_app_nfl_hook():
+    from .compat import current_app
+
+    return current_app.config.get("_backend_nfl")
+
+
+@nfl_bp.get("/api/nfl/pipeline")
+def api_nfl_pipeline():
+    from shared import paths
+
+    path = paths.NFL_PIPELINE_STATUS_FILE
+    if not path.is_file():
+        return jsonify({"ok": True, "status": "idle"})
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    payload["ok"] = bool(payload.get("ok"))
+    return jsonify(payload)
+
+
+@nfl_bp.post("/api/nfl/refresh")
+def api_nfl_refresh():
+    """Refresh changed NFL files and retrain only when the stored data changed."""
+    return _queue_nfl(False)
+
+
+@nfl_bp.post("/api/nfl/retrain")
+def api_nfl_retrain():
+    """Force an NFL retrain after refreshing changed files."""
+    return _queue_nfl(True)
+
+
 @nfl_bp.post("/api/nfl/train")
 def api_nfl_train():
     """Refresh NFL history when needed and train the NFL model."""
-    if not mutation_authorized():
-        return jsonify({"ok": False, "error": "Unauthorized"}), 401
-    force = str(request.args.get("force") or "1").strip() not in {"0", "false", "no"}
-    try:
-        return jsonify(_nfl().train_on_demand(force=force, refresh=True))
-    except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
+    return _queue_nfl(True)

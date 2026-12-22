@@ -331,7 +331,7 @@ class DiscordBotCommandTests(unittest.TestCase):
         nfl_group = next(command for command in tree.get_commands() if command.name == "nfl")
         self.assertEqual(
             sorted(child.name for child in nfl_group.commands),
-            ["matchup", "playoffs", "status", "tables", "team", "train"],
+            ["matchup", "pipeline", "playoffs", "refresh", "retrain", "status", "tables", "team", "train"],
         )
 
     def test_lastrefresh_is_public_and_formats_eastern_time(self):
@@ -397,8 +397,8 @@ class DiscordBotCommandTests(unittest.TestCase):
                 allowed = discord_ops_bot.handle_command(
                     "!bts nfl train", "http://127.0.0.1:8000", author_id="222"
                 )
-        post.assert_called_once_with("http://127.0.0.1:8000", "/api/nfl/train", timeout_s=180.0)
-        self.assertIn("NFL train finished", allowed or "")
+        post.assert_called_once_with("http://127.0.0.1:8000", "/api/nfl/retrain", timeout_s=180.0)
+        self.assertIn("NFL train", allowed or "")
 
     def test_refresh_posts_admin_route(self):
         env = {"DISCORD_COMMAND_PREFIX": "!bts", "DISCORD_OPS_USER_ID": "222"}

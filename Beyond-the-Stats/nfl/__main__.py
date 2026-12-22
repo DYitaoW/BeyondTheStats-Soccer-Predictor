@@ -32,6 +32,10 @@ def main(argv: list[str] | None = None) -> int:
     tables_p = sub.add_parser("tables", help="Print conference, division, and playoff odds")
     tables_p.add_argument("--runs", type=int, default=1500)
 
+    pipeline_p = sub.add_parser("pipeline", help="Refresh or retrain NFL after the soccer pipeline")
+    pipeline_p.add_argument("--mode", choices=("refresh", "retrain"), default="refresh")
+    pipeline_p.add_argument("--trigger", default="manual")
+
     sub.add_parser("status", help="Show NFL store counts")
 
     predict_p = sub.add_parser("predict", help="Predict a home win from stored history")
@@ -62,6 +66,12 @@ def main(argv: list[str] | None = None) -> int:
 
         print(json.dumps(season_tables(runs=args.runs), indent=2))
         return 0
+    if args.command == "pipeline":
+        from nfl.pipeline import run_pipeline
+
+        result = run_pipeline(retrain=args.mode == "retrain", trigger=args.trigger)
+        print(json.dumps(result, indent=2, default=str))
+        return 0 if result.get("ok") else 1
     if args.command == "status":
         conn = store.connect(nfl_store_file())
         try:
