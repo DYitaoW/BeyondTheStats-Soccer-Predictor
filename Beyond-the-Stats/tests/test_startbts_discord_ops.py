@@ -15,6 +15,7 @@ for path in (ROOT, APP):
         sys.path.insert(0, str(path))
 
 import startbts
+from shared import discord_bot_process
 
 
 class StartbtsDiscordModeTests(unittest.TestCase):
@@ -45,7 +46,10 @@ class StartbtsDiscordModeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp)
             with mock.patch.object(startbts, "discord_ops_bot_mode", return_value=None):
-                self.assertIsNone(startbts.start_discord_ops_bot(app))
+                # startbts.start_discord_ops_bot delegates to the shared module,
+                # which reads credentials itself. Force the skip path there.
+                with mock.patch.object(discord_bot_process, "discord_ops_bot_mode", return_value=None):
+                    self.assertIsNone(startbts.start_discord_ops_bot(app))
             log_path = app / "Output" / "Logs" / "discord_ops_bot.log"
             self.assertTrue(log_path.is_file())
             self.assertIn("skipped", log_path.read_text(encoding="utf-8"))
@@ -92,6 +96,43 @@ class StartbtsDiscordModeTests(unittest.TestCase):
                 os.environ.pop("DISCORD_WEBHOOK_URL", None)
                 self.assertIsNone(startbts.discord_ops_bot_mode(app))
 
+    def test_extensionless_startbts_delegates_to_py(self):
+        launcher = (ROOT / "startbts").read_text(encoding="utf-8")
+        app_launcher = (APP / "startbts").read_text(encoding="utf-8")
+        self.assertIn("startbts.py", launcher)
+        self.assertIn("runpy.run_path", launcher)
+        self.assertEqual(launcher, app_launcher)
+        self.assertEqual(
+            (ROOT / "startbts.py").read_text(encoding="utf-8"),
+            (APP / "startbts.py").read_text(encoding="utf-8"),
+        )
+
+    def test_restart_starts_bot_before_launchd(self):
+        order: list[str] = []
+
+        def _start(_app):
+            order.append("bot")
+            return 1
+
+        def _run(*_args, **_kwargs):
+            order.append("launchd")
+            result = mock.Mock()
+            result.returncode = 0
+            result.stdout = ""
+            result.stderr = ""
+            return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            with mock.patch.object(startbts, "start_discord_ops_bot", side_effect=_start):
+                with mock.patch.object(startbts.subprocess, "run", side_effect=_run):
+                    with mock.patch.object(startbts, "check_health", return_value=(True, '{"ok": true}')):
+                        with mock.patch.object(startbts.time, "sleep"):
+                            startbts.restart_launchd_service(app)
+        self.assertGreaterEqual(len(order), 2)
+        self.assertEqual(order[0], "bot")
+        self.assertIn("launchd", order)
+
 
 class StartbtsDiscordProcessTests(unittest.TestCase):
     def test_start_skipped_when_not_configured(self):
@@ -99,8 +140,8 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
             app = Path(tmp)
             (app / "scripts").mkdir()
             (app / "scripts" / "discord_ops_bot.py").write_text("print('bot')\n", encoding="utf-8")
-            with mock.patch.object(startbts, "discord_ops_bot_mode", return_value=None):
-                with mock.patch.object(startbts.subprocess, "Popen") as popen:
+            with mock.patch.object(discord_bot_process, "discord_ops_bot_mode", return_value=None):
+                with mock.patch.object(discord_bot_process.subprocess, "Popen") as popen:
                     self.assertIsNone(startbts.start_discord_ops_bot(app))
                     popen.assert_not_called()
 
@@ -112,11 +153,11 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
             fake = mock.Mock()
             fake.pid = 4242
             fake.poll.return_value = None
-            with mock.patch.object(startbts, "discord_ops_bot_mode", return_value="bot"):
-                with mock.patch.object(startbts, "find_python_bin", return_value=Path("/usr/bin/python3")):
-                    with mock.patch.object(startbts, "stop_discord_ops_bot"):
-                        with mock.patch.object(startbts.subprocess, "Popen", return_value=fake) as popen:
-                            with mock.patch.object(startbts.time, "sleep"):
+            with mock.patch.object(discord_bot_process, "discord_ops_bot_mode", return_value="bot"):
+                with mock.patch.object(discord_bot_process, "find_python_bin", return_value=Path("/usr/bin/python3")):
+                    with mock.patch.object(discord_bot_process, "stop_discord_ops_bot"):
+                        with mock.patch.object(discord_bot_process.subprocess, "Popen", return_value=fake) as popen:
+                            with mock.patch.object(discord_bot_process.time, "sleep"):
                                 pid = startbts.start_discord_ops_bot(app)
             self.assertEqual(pid, 4242)
             self.assertEqual((app / "Output" / "Logs" / "discord_ops_bot.pid").read_text(encoding="utf-8"), "4242")
@@ -132,13 +173,22 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
             fake = mock.Mock()
             fake.pid = 7
             fake.poll.return_value = None
-            with mock.patch.object(startbts, "discord_ops_bot_mode", return_value="poll"):
-                with mock.patch.object(startbts, "find_python_bin", return_value=Path("/usr/bin/python3")):
-                    with mock.patch.object(startbts, "stop_discord_ops_bot"):
-                        with mock.patch.object(startbts.subprocess, "Popen", return_value=fake) as popen:
-                            with mock.patch.object(startbts.time, "sleep"):
+            with mock.patch.object(discord_bot_process, "discord_ops_bot_mode", return_value="poll"):
+                with mock.patch.object(discord_bot_process, "find_python_bin", return_value=Path("/usr/bin/python3")):
+                    with mock.patch.object(discord_bot_process, "stop_discord_ops_bot"):
+                        with mock.patch.object(discord_bot_process.subprocess, "Popen", return_value=fake) as popen:
+                            with mock.patch.object(discord_bot_process.time, "sleep"):
                                 startbts.start_discord_ops_bot(app)
             self.assertIn("--poll-only", popen.call_args[0][0])
+
+    def test_ensure_leaves_running_bot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            with mock.patch.object(discord_bot_process, "discord_ops_bot_pid", return_value=99):
+                with mock.patch.object(discord_bot_process.subprocess, "Popen") as popen:
+                    pid = discord_bot_process.ensure_discord_ops_bot(app, printer=lambda _msg: None)
+            self.assertEqual(pid, 99)
+            popen.assert_not_called()
 
     def test_stop_terminates_matching_pid(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,11 +204,11 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
             def _kill(_pid, _sig):
                 running["alive"] = False
 
-            with mock.patch.object(startbts, "_pid_is_running", side_effect=_alive):
-                with mock.patch.object(startbts, "_pid_looks_like_discord_bot", return_value=True):
-                    with mock.patch.object(startbts.os, "kill", side_effect=_kill) as kill:
+            with mock.patch.object(discord_bot_process, "_pid_is_running", side_effect=_alive):
+                with mock.patch.object(discord_bot_process, "_pid_looks_like_discord_bot", return_value=True):
+                    with mock.patch.object(discord_bot_process.os, "kill", side_effect=_kill) as kill:
                         startbts.stop_discord_ops_bot(app)
-            kill.assert_called_with(99, startbts.signal.SIGTERM)
+            kill.assert_called_with(99, discord_bot_process.signal.SIGTERM)
             self.assertFalse((log_dir / "discord_ops_bot.pid").exists())
 
 

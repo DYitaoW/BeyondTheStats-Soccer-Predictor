@@ -17,7 +17,7 @@ backend after changing them.
 DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
 ```
 
-4. Restart with `python startbts` on the Mac Mini. That also starts the webhook health watcher.
+4. Restart with `python startbts` on the Mac Mini. That starts the webhook health watcher first, then reloads the backend.
 5. Send a test post:
 
 ```bash
@@ -50,13 +50,15 @@ BTS_API_BASE=http://127.0.0.1:8000
 ```
 
 8. Install deps if needed (`discord.py` is in `requirements.txt`).
-9. Restart with `python startbts`. That reloads the backend **and** starts
-   the Discord bot in the background when `.env` has a bot token. A
-   webhook-only setup starts `--poll-only` instead.
+9. Restart with `python startbts` or `python startbts.py` (same program).
+   The Discord bot starts **first**, then the backend reloads. A bot token
+   starts the full command bot. A webhook-only setup starts `--poll-only`.
+   Launchd / reboot also starts the bot at the beginning of backend boot.
 
 `python startbts stop` stops the backend and the bot. `python startbts status`
 shows whether the bot process is running. Logs go to
-`Output/Logs/discord_ops_bot.log`.
+`Output/Logs/discord_ops_bot.log`. Type commands as `!bts ping` in
+`DISCORD_CHANNEL_ID`. Message Content Intent must stay enabled.
 
 You can still run the bot by hand:
 

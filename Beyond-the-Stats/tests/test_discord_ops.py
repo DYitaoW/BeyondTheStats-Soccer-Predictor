@@ -297,6 +297,35 @@ class BackendNotifyHookTests(unittest.TestCase):
             server._notify_pipeline_finished(proc)
             notify.assert_not_called()
 
+    def test_run_forever_starts_discord_bot_before_backend_notify(self):
+        from Backend.server import BackendConfig, BackendServer
+
+        server = BackendServer(BackendConfig(serve_website=False, enable_watcher=False))
+        order: list[str] = []
+
+        def _ensure():
+            order.append("bot")
+
+        def _notify(*_args, **_kwargs):
+            order.append("notify")
+            server.stop()
+
+        with mock.patch.object(server, "_ensure_discord_ops_bot", side_effect=_ensure):
+            with mock.patch.object(server, "_notify_ops", side_effect=_notify):
+                with mock.patch.object(server, "_start_memory_monitor"):
+                    with mock.patch.object(server, "_log_banner"):
+                        with mock.patch.object(server, "_scheduler_loop"):
+                            server.run_forever()
+        self.assertEqual(order[:2], ["bot", "notify"])
+
+    def test_ensure_discord_bot_is_muted_under_unittest(self):
+        from Backend.server import BackendConfig, BackendServer
+
+        server = BackendServer(BackendConfig(serve_website=False, enable_watcher=False))
+        with mock.patch("shared.discord_bot_process.ensure_discord_ops_bot") as ensure:
+            server._ensure_discord_ops_bot()
+            ensure.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
