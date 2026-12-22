@@ -163,10 +163,12 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
             self.assertEqual(pid, 4242)
             self.assertEqual((app / "Output" / "Logs" / "discord_ops_bot.pid").read_text(encoding="utf-8"), "4242")
             cmd = popen.call_args[0][0]
-            self.assertTrue(str(cmd[1]).endswith("discord_ops_bot.py"))
+            self.assertEqual(cmd[1], "-u")
+            self.assertTrue(str(cmd[2]).endswith("discord_ops_bot.py"))
             self.assertNotIn("--poll-only", cmd)
             child_env = popen.call_args.kwargs.get("env") or {}
             self.assertTrue(child_env.get("SSL_CERT_FILE"))
+            self.assertEqual(child_env.get("PYTHONUNBUFFERED"), "1")
 
     def test_webhook_mode_passes_poll_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,7 +184,9 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
                         with mock.patch.object(discord_bot_process, "stop_discord_ops_bot"):
                             with mock.patch.object(discord_bot_process.subprocess, "Popen", return_value=fake) as popen:
                                 startbts.start_discord_ops_bot(app)
-            self.assertIn("--poll-only", popen.call_args[0][0])
+            cmd = popen.call_args[0][0]
+            self.assertEqual(cmd[1], "-u")
+            self.assertIn("--poll-only", cmd)
 
     def test_ensure_leaves_running_bot(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -228,6 +232,45 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
                             startbts.stop_discord_ops_bot(app)
             kill.assert_called_with(99, discord_bot_process.signal.SIGTERM)
             self.assertFalse((log_dir / "discord_ops_bot.pid").exists())
+
+    def test_log_tail_ignores_previous_ssl_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "discord_ops_bot.log"
+            previous = (
+                "aiohttp.client_exceptions.ClientConnectorCertificateError: "
+                "Cannot connect to host discord.com:443 ssl:True "
+                "[SSLCertVerificationError: certificate verify failed]\n"
+            )
+            log_path.write_text(previous, encoding="utf-8")
+            offset = log_path.stat().st_size
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write("[discord] logged in as BeyondTheStats#0001\n")
+            lines: list[str] = []
+            discord_bot_process._emit_log_tail(log_path, lines.append, start_offset=offset)
+            joined = "\n".join(lines)
+            self.assertIn("logged in as", joined)
+            self.assertNotIn("CERTIFICATE_VERIFY_FAILED", joined)
+            self.assertNotIn("ClientConnectorCertificateError", joined)
+
+    def test_wait_for_login_ignores_previous_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "discord_ops_bot.log"
+            log_path.write_text("[discord] logged in as OldBot#0001\n", encoding="utf-8")
+            offset = log_path.stat().st_size
+            proc = mock.Mock()
+            proc.poll.return_value = None
+            self.assertFalse(
+                discord_bot_process._wait_for_bot_ready(
+                    proc, log_path, "bot", timeout_s=0.3, start_offset=offset
+                )
+            )
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write("[discord] logged in as NewBot#0001\n")
+            self.assertTrue(
+                discord_bot_process._wait_for_bot_ready(
+                    proc, log_path, "bot", timeout_s=1.0, start_offset=offset
+                )
+            )
 
 
 if __name__ == "__main__":

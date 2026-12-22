@@ -61,6 +61,9 @@ BTS_API_BASE=http://127.0.0.1:8000
    The Discord bot starts **first**, then the backend reloads. A bot token
    starts the full command bot. A webhook-only setup starts `--poll-only`.
    Launchd / reboot also starts the bot at the beginning of backend boot.
+   `startbts` prints Discord log lines from the current start only. An older
+   `CERTIFICATE_VERIFY_FAILED` traceback left in `discord_ops_bot.log` is not
+   a new failure if the bot is online and `/bts ping` answers.
 
 `python startbts stop` stops the backend and the bot. `python startbts status`
 shows whether the bot process is running. Only one bot process is kept, so a
