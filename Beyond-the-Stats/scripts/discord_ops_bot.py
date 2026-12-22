@@ -265,7 +265,7 @@ def handle_command(content: str, api_base: str, author_id: str = "") -> str | No
             f"Prefix fallback: `{prefix} ping`, `{prefix} status`, `{prefix} lastrefresh`, `{prefix} help`.\n"
             f"Admin (`DISCORD_OPS_USER_ID` only): `/bts restart`, `/bts refresh`, "
             f"`/bts retrain`, `/bts pipeline`, `/bts logs`, `/nfl refresh`, `/nfl retrain`.\n"
-            f"NFL: `/nfl status`, `/nfl matchup`, `/nfl team`, `/nfl tables`, `{prefix} nfl matchup BUF MIA`.\n"
+            f"NFL: `/bts nfl status`, `/bts nfl matchup`, `/nfl status`, `{prefix} nfl matchup BUF MIA`.\n"
             "A successful automatic daily refresh stays quiet. Failures and on-demand refreshes still post."
         )
     if command == "nfl":
@@ -655,10 +655,19 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
             if guild is not None:
                 client.tree.copy_global_to(guild=guild)
                 synced_cmds = await client.tree.sync(guild=guild)
-                LOG.info("[discord] synced %s guild slash commands to %s", len(synced_cmds), guild.id)
+                LOG.info(
+                    "[discord] synced %s guild slash commands to %s: %s",
+                    len(synced_cmds),
+                    guild.id,
+                    ", ".join(sorted(command.name for command in synced_cmds)),
+                )
             else:
                 synced_cmds = await client.tree.sync()
-                LOG.info("[discord] synced %s global slash commands", len(synced_cmds))
+                LOG.info(
+                    "[discord] synced %s global slash commands: %s",
+                    len(synced_cmds),
+                    ", ".join(sorted(command.name for command in synced_cmds)),
+                )
         except discord.Forbidden:
             LOG.error(
                 "[discord] slash-command sync forbidden. Re-invite the bot with the "
@@ -827,7 +836,9 @@ def _register_slash_commands(tree: object, api_base: str) -> None:
         async def playoffs(self, interaction: discord.Interaction) -> None:
             await self._reply(interaction, "playoffs")
 
-    tree.add_command(BtsGroup())
+    bts = BtsGroup()
+    bts.add_command(NflGroup())
+    tree.add_command(bts)
     tree.add_command(NflGroup())
 
 

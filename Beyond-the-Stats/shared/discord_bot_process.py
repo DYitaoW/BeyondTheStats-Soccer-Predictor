@@ -199,6 +199,18 @@ def list_discord_ops_bot_pids() -> list[int]:
     return sorted(set(found))
 
 
+def _discord_bot_script_changed(app_dir: Path) -> bool:
+    """True when the bot script is newer than the pid file written at the last start."""
+    script = app_dir / "scripts" / "discord_ops_bot.py"
+    pid_path = discord_ops_bot_pid_path(app_dir)
+    if not script.is_file() or not pid_path.is_file():
+        return False
+    try:
+        return script.stat().st_mtime > pid_path.stat().st_mtime
+    except OSError:
+        return False
+
+
 def discord_ops_bot_pid(app_dir: Path) -> int | None:
     pid_path = discord_ops_bot_pid_path(app_dir)
     if pid_path.is_file():
@@ -362,7 +374,7 @@ def start_discord_ops_bot(
 def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer) -> int | None:
     if not restart:
         existing = _keep_one_discord_bot(app_dir, emit)
-        if existing is not None:
+        if existing is not None and not _discord_bot_script_changed(app_dir):
             log_path = _append_discord_bot_log(
                 app_dir,
                 f"[backend] Discord ops bot already running (pid {existing})",
@@ -370,6 +382,8 @@ def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer
             emit(f"[+] Discord ops bot : already running (pid {existing})")
             emit(f"    Log: {log_path}")
             return existing
+        if existing is not None:
+            emit("[+] Discord ops bot script changed; restarting so slash commands can sync")
 
     mode = discord_ops_bot_mode(app_dir)
     _stop_discord_ops_bot_unlocked(app_dir, emit)

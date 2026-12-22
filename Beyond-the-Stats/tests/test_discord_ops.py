@@ -326,7 +326,12 @@ class DiscordBotCommandTests(unittest.TestCase):
         child_names = sorted(child.name for child in group.commands)
         self.assertEqual(
             child_names,
-            ["help", "lastrefresh", "logs", "ping", "pipeline", "refresh", "restart", "retrain", "status"],
+            ["help", "lastrefresh", "logs", "nfl", "ping", "pipeline", "refresh", "restart", "retrain", "status"],
+        )
+        nested = next(child for child in group.commands if child.name == "nfl")
+        self.assertEqual(
+            sorted(child.name for child in nested.commands),
+            ["matchup", "pipeline", "playoffs", "refresh", "retrain", "status", "tables", "team", "train"],
         )
         nfl_group = next(command for command in tree.get_commands() if command.name == "nfl")
         self.assertEqual(
