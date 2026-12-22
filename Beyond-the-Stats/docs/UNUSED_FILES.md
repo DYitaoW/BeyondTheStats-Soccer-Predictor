@@ -18,6 +18,14 @@ Git history keeps them.
 The four `pipelines/<region>/files/Predict_Match.py` copies were merged into
 `pipelines/predict_match_core.py`; the regional files are now thin profiles.
 
+## Removed (2026-12-22)
+
+`Website/features/congestion.py` (never called; `features/recency.py` stays).
+Unused SQLite helpers `sync_upcoming_predictions_from_csvs`,
+`replace_live_score_history_snapshot`, and `migrate_squad_values_from_json`.
+Production writes use `upsert_upcoming_games` and `upsert_live_score_history`;
+squad JSON migration stays inside `migrate_json_archives`. See `docs/DATABASE_CLEANUP_AUDIT.md`.
+
 ## Manual utilities (used on demand)
 
 | File | Notes |

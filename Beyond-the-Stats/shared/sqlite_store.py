@@ -302,12 +302,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         f"""
-        CREATE INDEX IF NOT EXISTS idx_live_hist_away
-        ON {_LIVE_TABLE}(away_team)
-        """
-    )
-    conn.execute(
-        f"""
         CREATE TABLE IF NOT EXISTS {_UPCOMING_TABLE} (
             storage_key TEXT PRIMARY KEY,
             match_date_iso TEXT,
@@ -1462,46 +1456,6 @@ def _row_status(row: dict) -> str:
     return "upcoming"
 
 
-def _sanitize_csv_value(value: Any) -> Any:
-    if value is None:
-        return None
-    try:
-        import math
-
-        if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
-            return None
-    except Exception:
-        pass
-    try:
-        import pandas as pd
-
-        if isinstance(value, pd.Timestamp):
-            return None if pd.isna(value) else value.isoformat()
-        try:
-            if pd.isna(value):
-                return None
-        except Exception:
-            pass
-    except Exception:
-        pass
-    if isinstance(value, (datetime,)):
-        return value.isoformat()
-    if isinstance(value, str):
-        val_str = value.strip()
-        if val_str.lower() in ("nan", "none", "null"):
-            return None
-        return val_str
-    return value
-
-
-def _frame_rows_to_dicts(frame) -> list[dict]:
-    rows: list[dict] = []
-    for _, series in frame.iterrows():
-        row = {str(k): _sanitize_csv_value(series[k]) for k in frame.columns}
-        rows.append(row)
-    return rows
-
-
 def _upsert_upcoming_conn(conn: sqlite3.Connection, rows: Iterable[dict], source: str = "") -> dict:
     upserted = 0
     skipped = 0
@@ -1889,111 +1843,6 @@ def load_upcoming_fixtures_dataframe(
     ).reset_index(drop=True)
 
 
-def _default_upcoming_sources() -> list[tuple[str, Path]]:
-    if _paths is None:
-        base = Path(__file__).resolve().parent.parent / "Output" / "Predictions"
-        return [
-            ("global", base / "europe" / "upcoming_matchweek_predictions.csv"),
-            ("mls", base / "mls" / "upcoming_matchweek_predictions.csv"),
-            ("extra", base / "extra" / "upcoming_matchweek_predictions.csv"),
-            ("cups", base / "cups" / "upcoming_cup_predictions.csv"),
-            ("national", base / "national" / "upcoming_national_team_predictions.csv"),
-            ("friendlies", base / "friendlies" / "upcoming_club_friendlies.csv"),
-            ("womens", base / "womens" / "upcoming_womens_predictions.csv"),
-        ]
-    return [
-        ("global", Path(_paths.GLOBAL_UPCOMING_FILE)),
-        ("mls", Path(_paths.MLS_UPCOMING_FILE)),
-        ("extra", Path(_paths.EXTRA_UPCOMING_FILE)),
-        ("cups", Path(_paths.CUP_UPCOMING_FILE)),
-        ("national", Path(_paths.NATIONAL_UPCOMING_FILE)),
-        ("friendlies", Path(_paths.FRIENDLIES_UPCOMING_FILE)),
-        ("womens", Path(_paths.WOMENS_UPCOMING_FILE)),
-    ]
-
-
-def sync_upcoming_predictions_from_csvs(
-    sources: Optional[Iterable[tuple[str, Path | str]]] = None,
-    db_path: Optional[Path] = None,
-) -> dict:
-    """Push all predicted upcoming CSV rows into SQLite (backup + continuity).
-
-    Called from the pipeline after upcoming prediction steps so the DB holds
-    fixtures even if later settle/live steps fail.
-    """
-    try:
-        import pandas as pd
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError("pandas is required to sync upcoming CSVs") from exc
-
-    pairs = list(sources) if sources is not None else _default_upcoming_sources()
-    totals = {"files": 0, "upserted": 0, "skipped": 0, "missing": 0, "by_source": {}}
-    ensure_store(db_path)
-
-    for source, path in pairs:
-        csv_path = Path(path)
-        if not csv_path.is_file():
-            totals["missing"] += 1
-            totals["by_source"][source] = {"upserted": 0, "skipped": 0, "missing": True}
-            continue
-        try:
-            frame = pd.read_csv(csv_path)
-        except Exception as exc:
-            print(f"[sqlite-store] failed reading {csv_path}: {exc}")
-            totals["by_source"][source] = {"upserted": 0, "skipped": 0, "error": str(exc)}
-            continue
-        if frame is None or frame.empty:
-            totals["by_source"][source] = {"upserted": 0, "skipped": 0, "empty": True}
-            continue
-        rows = _frame_rows_to_dicts(frame)
-        result = upsert_upcoming_games(rows, source=source, db_path=db_path)
-        totals["files"] += 1
-        totals["upserted"] += result["upserted"]
-        totals["skipped"] += result["skipped"]
-        totals["by_source"][source] = {
-            "upserted": result["upserted"],
-            "skipped": result["skipped"],
-            "rows": len(rows),
-        }
-    return totals
-
-
-def replace_live_score_history_snapshot(
-    rows: Iterable[dict], db_path: Optional[Path] = None
-) -> dict:
-    """Upsert a live-history snapshot without deleting older SQLite rows.
-
-    JSON may still prune to ~30 days; SQLite retains forever.
-    """
-    rows = [r for r in (rows or []) if isinstance(r, dict)]
-    with _WRITE_LOCK:
-        conn = _open_ready(db_path)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            if not rows:
-                _durable_commit(conn)
-                return {"upserted": 0, "deleted": 0, "total": count_rows(_LIVE_TABLE, db_path)}
-            before_keys = {
-                r["storage_key"]
-                for r in conn.execute(f"SELECT storage_key FROM {_LIVE_TABLE}").fetchall()
-            }
-            result = _upsert_live_history_conn(conn, rows)
-            after_keys = {live_history_storage_key(r) for r in rows if live_history_storage_key(r)}
-            _durable_commit(conn)
-            return {
-                "upserted": result["upserted"],
-                "deleted": 0,
-                "skipped": result["skipped"],
-                "known_before": len(before_keys),
-                "known_after": len(after_keys),
-            }
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-        finally:
-            conn.close()
-
-
 def store_info(db_path: Optional[Path] = None) -> dict:
     """Return path + row counts for ops / health checks."""
     path = ensure_store(db_path)
@@ -2196,26 +2045,6 @@ def load_squad_values(
         }
     finally:
         conn.close()
-
-
-def migrate_squad_values_from_json(
-    json_path: Path | str,
-    competition: str = "United States/MLS",
-    db_path: Optional[Path] = None,
-) -> dict:
-    """Migrate a squad values JSON file into SQLite store."""
-    path = Path(json_path)
-    if not path.is_file():
-        return {"upserted": 0, "skipped": 0, "missing": True}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        teams_data = payload.get("teams", {}) if isinstance(payload, dict) else {}
-        if not teams_data and isinstance(payload, dict):
-            teams_data = payload
-        return upsert_squad_values(teams_data, competition=competition, db_path=db_path)
-    except Exception as exc:
-        print(f"[sqlite-store] failed to migrate squad values from {path}: {exc}")
-        return {"upserted": 0, "skipped": 0, "error": str(exc)}
 
 
 def save_notification_sub(
