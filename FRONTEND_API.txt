@@ -1,0 +1,1315 @@
+Beyond the Stats — Frontend API
+
+Use this file when designing or implementing a web, iOS, or widget UI.
+It lists the public queries a frontend should call and the payload shapes
+those queries return, for soccer and for NFL.
+
+Captured against a live local backend on 2026-12-22. Payload keys are the
+source of truth. Sample values can be empty when this environment has no
+settled results yet.
+
+Companion docs:
+
+- `docs/API_V2_INTEGRATION_GUIDE.md` — older boot/list/detail migration notes
+- `docs/DISCORD_OPS_QUERIES.txt` — Discord ops commands, not the consumer UI
+- `GET /api/help` — machine-readable route list
+
+---
+
+## 1. How a frontend agent should use this file
+
+1. Design screens from the screen map in section 3. Do not invent endpoints.
+2. Call list endpoints for cards. Call detail endpoints only after a tap.
+3. Treat `match_id` and `sync_key` as dual identifiers. A fixture may have
+   only `sync_key` until ESPN publishes a numeric id.
+4. Render names from `team_id` plus the name fields on the row, or from
+   `payload.teams` on league-data. Do not fuzzy-match club names.
+5. Check probability scale before formatting. Values may be `0.44` or `44.0`.
+6. Dates on cards are Eastern Time. API timestamps are UTC ISO-8601.
+7. Keep admin, debug, pipeline mutation, and test routes out of the consumer UI.
+
+Base URL examples:
+
+```text
+Local:  http://127.0.0.1:8000
+Public: the deployed Beyond the Stats API host
+```
+
+Responses at or above 1000 bytes are gzip-compressed. Browsers and
+`URLSession` decompress automatically.
+
+---
+
+## 2. Global payload rules
+
+### Identifiers
+
+| Field | Meaning |
+|---|---|
+| `match_id` | ESPN numeric id when the game is on a scoreboard. May be missing. |
+| `sync_key` | Canonical fixture key, for example `2026-12-22\|tigresuanl\|jurez`. Always usable. |
+| `team_id` | Stable club id, for example `arsenal` or `arsenal-women`. |
+| `competition` | Canonical competition label, for example `England/Premier League`. |
+
+Match detail accepts either identifier:
+
+```http
+GET /api/match/401945609
+GET /api/match/2026-12-22%7Ctigresuanl%7Cjurez
+GET /api/match?sync_key=2026-12-22%7Ctigresuanl%7Cjurez
+GET /api/match?match_id=401945609
+```
+
+URL-encode `sync_key` because it contains `|`.
+
+### Time
+
+| Field | Zone |
+|---|---|
+| `match_date`, `match_date_iso`, `date_label`, `time_label`, `today_date` | America/New_York calendar / display |
+| `match_datetime_et` | Eastern local timestamp |
+| `match_datetime_utc`, `kickoff_utc`, `server_time_utc`, `*_utc` | UTC |
+
+`date=today` means today in Eastern Time.
+
+### Probabilities and odds
+
+- `prob_home`, `prob_draw`, `prob_away` may be fractions or percents.
+- If a value is `<= 1`, treat it as a fraction and multiply by 100 for display.
+- If a value is `> 1`, it is already a percent.
+- Prefer `prob_*_text` when present.
+- `odds_*` are decimal odds.
+- `predicted_result` is `H`, `D`, or `A`.
+- `winner_label` is display text such as `Pred: Arsenal` or `Schedule only`.
+- `schedule_only` / `has_prediction=false` means show the fixture with no pick.
+
+### Team display
+
+Rows include both raw and display names:
+
+```text
+home_team, home_team_full, home_team_short, home_team_abbr, home_team_id, home_team_logo
+away_team, away_team_full, away_team_short, away_team_abbr, away_team_id, away_team_logo
+```
+
+Women's clubs have distinct ids (`arsenal-women`). Do not reuse a men's id.
+
+League-data payloads put the shared name registry in `teams`:
+
+```json
+{
+  "count": 20,
+  "by_id": {},
+  "by_name": { "Arsenal": "arsenal" },
+  "list": [
+    {
+      "team_id": "arsenal",
+      "full_name": "Arsenal",
+      "short_name": "Arsenal",
+      "abbreviation": "ARS",
+      "team_logo": "arsenal.png",
+      "team": "Arsenal",
+      "aliases": ["Arsenal"]
+    }
+  ]
+}
+```
+
+Table rows keep `team` + `team_id`. Look up full/short/abbr/logo in `teams`.
+
+### Live status
+
+| `status` | UI |
+|---|---|
+| `pre` | Scheduled |
+| `in` | Live, show `clock` / `home_score` / `away_score` |
+| `post` | Final |
+
+---
+
+## 3. Screen map
+
+| Screen | Primary query | Follow-up query |
+|---|---|---|
+| App launch | `GET /api/startup` | none |
+| Today | `GET /api/today?compact=1` | `GET /api/match/<id\|sync_key>` |
+| Live | `GET /api/live-scores?compact=1` or SSE `/api/live-scores/stream` | match detail |
+| Schedule | `GET /api/upcoming/global?date=YYYY-MM-DD` | match detail |
+| Home cards | `GET /api/home/upcoming?compact=1` | match detail |
+| League hub | `GET /api/home/league-sidebar` and `GET /api/league-leaders` | league or cup detail |
+| League page | `GET /api/league-data/<competition>` | team page |
+| Cup page | `GET /api/cup-data/<competition>` | match detail |
+| Soccer team page | `GET /api/team/<team>?overview=true` | next game / match |
+| NFL home | `GET /api/nfl/standings` | team, projected, playoffs |
+| NFL team page | `GET /api/nfl/team/<team>` | matchup |
+| NFL projected | `GET /api/nfl/tables/projected` | playoffs |
+| NFL playoffs | `GET /api/nfl/playoffs` | matchup |
+| Team picker | `GET /api/teams/catalog` | team page |
+| Results | `GET /api/past-games?date=today&compact=1` | match detail |
+| H2H | `GET /api/h2h?team1=&team2=` | none |
+| Accuracy | `GET /api/accuracy?window=30d` | none |
+| Widget | `GET /api/mobile/widget` | none |
+| Legal | `GET /api/legal` then `/api/legal/<id>` | none |
+
+Do not boot the app with `/api/league-tables` or `/api/real-tables`. Those
+payloads were about 0.8–1.0 MB in the live capture. Use
+`/api/league-data/<competition>` for one competition.
+
+---
+
+## 4. Launch and today
+
+### `GET /api/startup`
+Alias: `GET /api/bootstrap`
+
+No query parameters. Live size about 4.6 KB.
+
+```json
+{
+  "ok": true,
+  "server_time_utc": "2026-12-22T18:44:34.597774+00:00",
+  "today_date": "2026-12-22",
+  "poller": {
+    "started": true,
+    "thread_alive": true,
+    "last_cycle_utc": "2026-12-22T18:40:56.640675+00:00",
+    "last_cycle_games": 3,
+    "competitions_in_memory": ["Portugal/Liga Portugal", "Club Friendlies"],
+    "total_games_in_memory": 3,
+    "last_polled_utc": "2026-12-22T18:40:56.568501+00:00",
+    "effective_poll_date": "2026-12-22",
+    "poll_dates": ["2026-12-22", "2026-12-23"]
+  },
+  "live_scores": {
+    "total_games": 3,
+    "competitions": {}
+  },
+  "upcoming_today": {
+    "total_games": 0,
+    "games": []
+  }
+}
+```
+
+`live_scores.competitions` is keyed by canonical competition name. Each value
+has `competition`, `last_polled_utc`, and `games[]`.
+
+### `GET /api/today`
+Alias: `GET /api/today/compact`
+
+| Query | Meaning |
+|---|---|
+| `date` | `YYYY-MM-DD` or `today`. Default today ET. |
+| `competition` | Optional competition filter. |
+| `compact` | `1` / `true` for card rows. |
+| `refresh` | `1` forces a live refresh. |
+
+Live top-level keys:
+
+```text
+ok, date, is_today, server_time_utc, summary, matches, by_competition
+```
+
+`summary` keys: `total_games`, `live`, `scheduled`, `completed`, `matched`,
+`upcoming_only`, `live_only`.
+
+Use `matches` for a single list, or `by_competition` for grouped sections.
+
+---
+
+## 5. Live scores
+
+### `GET /api/live-scores`
+### `GET /api/live-scores/compact`
+
+| Query | Meaning |
+|---|---|
+| `competition` | Optional competition filter. |
+| `compact` | Compact card rows. `/compact` implies this. |
+| `refresh` | Force poll. |
+
+Top-level keys: `ok`, `competitions`, `poller`, and `compact` on the compact route.
+
+Compact live game keys:
+
+```text
+match_id, sync_key, competition, match_date, match_datetime_et, kickoff_utc,
+home_team, away_team, home_team_full, home_team_short, home_team_abbr,
+home_team_id, home_team_logo, away_team_full, away_team_short, away_team_abbr,
+away_team_id, away_team_logo, home_score, away_score, status, status_type,
+clock, clock_seconds, period, goalscorers, red_cards, yellow_cards
+```
+
+`goalscorers[]` items: `team` (`home`/`away`), `scorer`, `minute`, `type`.
+Cards use `team`, `player`, `minute`.
+
+### `GET /api/live-scores/stream`
+
+Server-sent events for in-play refresh. Use this or poll compact live scores.
+Do not poll the full live payload on a short interval.
+
+### History
+
+```http
+GET /api/live-score-history?date=today&compact=1
+GET /api/past-live-scores?from=YYYY-MM-DD&to=YYYY-MM-DD
+```
+
+| Query | Meaning |
+|---|---|
+| `date` | One day |
+| `from`, `to` | Inclusive range |
+| `league` | Competition filter |
+| `match_id` | One match |
+| `compact` | Card rows |
+| `limit`, `offset` | Pagination |
+
+---
+
+## 6. Upcoming predictions
+
+### `GET /api/upcoming/<mode>`
+
+Modes that returned data in the live capture: `global`, `all`, `mls`,
+`friendlies`. `cups`, `womens`, and `extra` are valid modes and can be empty
+outside their windows.
+
+| Query | Meaning |
+|---|---|
+| `date` | `YYYY-MM-DD` or `today` |
+| `month` | `YYYY-MM` |
+| `window` | `2week` or `4week` (`4week` includes recent past) |
+| `match_id` | One fixture |
+| `compact` | Smaller card rows |
+| `full` | Legacy full rows. Default global rows are already list rows. |
+| `limit`, `offset` | Pagination |
+
+Default response:
+
+```json
+{
+  "ok": true,
+  "total": 692,
+  "rows": [],
+  "stats": {
+    "correct_total": 0,
+    "total_predictions": 0,
+    "pending_total": 0,
+    "accuracy_pct": 0.0,
+    "settled_total": 0
+  },
+  "league_stats": [
+    {
+      "competition": "England/Premier League",
+      "correct_total": 0,
+      "settled_total": 0,
+      "pending_total": 0,
+      "total_predictions": 0,
+      "accuracy_pct": 0.0
+    }
+  ],
+  "available_leagues": [
+    { "name": "England/Premier League", "live_score_tier": "full" }
+  ]
+}
+```
+
+Default list-row keys from the live capture:
+
+```text
+competition, match_date, match_date_iso, match_datetime_et, match_datetime_utc,
+weekday, date_label, time_label,
+home_team, away_team, canonical_home_team, canonical_away_team,
+home_team_full, home_team_full_name, home_team_short, home_team_short_name,
+home_team_abbr, home_team_abbreviation, home_team_id, home_team_logo,
+away_team_full, away_team_full_name, away_team_short, away_team_short_name,
+away_team_abbr, away_team_abbreviation, away_team_id, away_team_logo,
+sync_key, match_id, predicted_result, winner_label,
+prob_home, prob_draw, prob_away, prob_home_text, prob_draw_text, prob_away_text,
+pred_home_goals, pred_away_goals, odds_home, odds_draw, odds_away,
+actual_home_goals, actual_away_goals, actual_result, is_correct,
+has_prediction, prediction_quality, prediction_note, prediction_key,
+schedule_only, source, live_status, live_updates, live_updates_eligible,
+last_5_home, last_5_away, clean_sheet
+```
+
+`?full=1` adds the deeper prediction markets listed in section 8.
+
+Predicted fixtures kicking off today through seven days ahead (ET) also carry
+MatchInsights fields on the list row: last-5 form, momentum, H2H, HT/xPTS,
+and ratings.
+
+### `GET /api/home/upcoming`
+
+| Query | Meaning |
+|---|---|
+| `start`, `end` | Date window. Default today ET. |
+| `compact` | Card rows |
+
+Top-level keys: `ok`, `start_date`, `end_date`, `window_start`, `window_end`,
+`groups`, `rows`.
+
+`groups[]` items: `league`, `matches`.
+
+### `GET /api/mobile/widget`
+
+| Query | Meaning |
+|---|---|
+| `league` | Optional competition |
+| `team` | Optional team |
+| `limit` | 1–50, default 10 |
+| `mode` | Optional upcoming mode |
+
+```json
+{
+  "ok": true,
+  "count": 10,
+  "total": 672,
+  "generated_at_utc": "2026-12-22T18:44:36Z",
+  "rows": [
+    {
+      "competition": "England/Premier League",
+      "match_date": "2026-12-22",
+      "match_datetime_utc": "2026-12-22T20:00:00Z",
+      "home_team": "Arsenal",
+      "away_team": "Chelsea",
+      "predicted_result": "H",
+      "prob_home": 44.0,
+      "prob_draw": 28.5,
+      "prob_away": 27.5
+    }
+  ]
+}
+```
+
+---
+
+## 7. Match detail
+
+```http
+GET /api/match/<match_id|sync_key>
+GET /api/match?match_id=<id>
+GET /api/match?sync_key=<key>
+```
+
+Live envelope:
+
+```json
+{
+  "ok": true,
+  "source": "upcoming",
+  "game": {}
+}
+```
+
+Always read the match from `game`, not from the top level.
+
+Live pre-match `game` keys included names, ids, logos, probabilities,
+expected goals, xPTS, ratings, last-5 form, momentum, H2H, and:
+
+```text
+live_status, live_updates, live_updates_eligible, prediction_note,
+upcoming_prediction, prematch_prediction
+```
+
+A live or finished match can also include lineups, box score, scorers,
+cards, shot data, and `live_prediction`.
+
+If the client already has a list card, render that immediately and fill
+detail fields when this request returns.
+
+Missing id:
+
+```json
+{ "ok": false, "error": "match_id required" }
+```
+
+Unknown id returns 404.
+
+Supports `If-None-Match` / ETag.
+
+---
+
+## 8. Full match prediction fields
+
+Use these on match detail and `?full=1` upcoming rows.
+
+| Group | Keys |
+|---|---|
+| 1X2 | `prob_home`, `prob_draw`, `prob_away`, `prob_*_text`, `predicted_result`, `winner_label`, `odds_*` |
+| Goals | `pred_home_goals`, `pred_away_goals`, `correct_score_dist`, `total_goals_dist`, `first_to_score`, `clean_sheet`, `double_chance` |
+| xPTS | `xpts_home`, `xpts_away`, `expected_points` |
+| Half markets | `pred_*_goals_ht`, `prob_*_ht`, `ht_correct_score_dist`, `htft_prediction`, `predicted_htft`, `prob_highest_scoring_half` |
+| Combos | `prob_home_win_and_over_2_5`, `prob_away_win_and_over_2_5`, `prob_home_win_clean_sheet`, `prob_away_win_clean_sheet`, `prob_btts_and_over_2_5` |
+| Predicted stats | `pred_*_shots`, `pred_*_sot`, `pred_*_corners`, `pred_*_possession`, `pred_*_fouls`, `pred_*_cards` |
+| Form | `last_5_home`, `last_5_away`, `last_5_home_at_home`, `last_5_away_at_away` |
+| H2H | `head_to_head`, `h2h_summary` |
+| Momentum | `home_momentum`, `away_momentum` |
+| Goal markets | `prob_both_score`, `prob_over_1_5`, `prob_over_2_5`, `prob_over_3_5`, `prob_home_goals_0/1plus/2plus`, `prob_away_goals_0/1plus/2plus` |
+| Ratings | `home_attack_rating`, `home_defence_rating`, `away_attack_rating`, `away_defence_rating` |
+
+`h2h_summary`: `home_wins`, `away_wins`, `draws`, `avg_total_goals`,
+`btts_rate`, `matches_played`.
+
+Momentum objects: `unbeaten_streak`, `win_streak`, `scoring_streak`,
+`clean_sheet_streak`, `form_guide`, `points_last_5`, `goal_diff_last_5`,
+`clean_sheets_last_5`, `shot_conversion_rate`.
+
+`asian_handicap` is gone. Do not design UI for it.
+
+---
+
+## 9. Results
+
+### `GET /api/past-games`
+
+| Query | Meaning |
+|---|---|
+| `date` or `week_start` | One day / week |
+| `from`, `to` | Range |
+| `league` | Competition |
+| `match_id` | One match |
+| `compact` | Card rows |
+| `page` | Week pagination, 1 = latest |
+| `limit`, `offset` | Flat pagination |
+
+Empty live response:
+
+```json
+{ "ok": true, "total": 0, "limit": 1, "offset": 0, "compact": false, "rows": [] }
+```
+
+Settled rows add actual scores and `is_correct` beside the pre-match pick.
+
+---
+
+## 10. Teams
+
+### `GET /api/teams/catalog`
+
+| Query | Meaning |
+|---|---|
+| `competition` | Optional filter |
+
+Live top-level keys:
+
+```text
+ok, generated_at, competition_filter, competitions, competition_count,
+teams, teams_detailed, team_count, by_competition, teams_with_competitions
+```
+
+- `teams`: string names
+- `teams_detailed[]`: `id`, `full_name`, `short_name`, `abbreviation`, `league`, `logo_file`, `aliases`
+- `by_competition`: competition → team name list
+
+This payload was about 433 KB. Cache it.
+
+### `GET /api/teams?mode=global|mls|extra`
+
+Smaller mode-specific team list.
+
+### `GET /api/team/<team>`
+### `GET /api/team?team=<team>&mode=global`
+
+If the name resolves to an NFL club (`BUF`, `Bills`, `Buffalo Bills`),
+these soccer team routes return the NFL team page from section 12 instead
+of an empty soccer form. Check `sport == "nfl"` before rendering shots,
+draws, or lineups.
+
+Soccer live keys:
+
+```text
+ok, team, display_team, team_full, team_short, team_abbr, team_id, team_logo,
+team_info, mode, form, weighted_form, recent_matches, upcoming_games,
+next_game, head_to_head, prediction_accuracy
+```
+
+`team_info`: `id`, `full_name`, `short_name`, `abbreviation`, `league`,
+`logo_file`, `aliases`.
+
+### `GET /api/team/<team>?overview=true`
+### `GET /api/team-overview?team=<team>`
+### `GET /api/team/<team>/overview`
+
+NFL clubs return the NFL team page here too. Do not read `season_averages`
+or `last_game_lineup` when `sport` is `nfl`.
+
+Soccer live overview keys:
+
+```text
+ok, team, canonical_name, team_full, team_short, team_abbr, team_id,
+team_logo, team_info, primary_league, active_competitions, ratings,
+season_averages, momentum, last_game_lineup, predicted_season_finishes,
+last_5_matches, last_5_home, last_5_away, next_game
+```
+
+`ratings`: `attack_rating`, `defence_rating`, `overall_rating`.
+
+`season_averages`: `matches_recorded`, `shots_per_game`,
+`shots_on_target_per_game`, `corners_per_game`, `possession_pct`,
+`fouls_per_game`, `passes_per_game`, `pass_accuracy_pct`,
+`goals_scored_per_game`, `goals_conceded_per_game`.
+
+### `GET /api/team/<team>/next-game`
+### `GET /api/team/next-game?team=<team>`
+
+```json
+{
+  "ok": true,
+  "team": "Arsenal",
+  "display_team": "Arsenal",
+  "has_game": false,
+  "status": "none",
+  "is_live": false,
+  "game": null
+}
+```
+
+When `has_game` is true, `game` uses the match-detail field set.
+
+NFL names on these next-game routes still use the soccer lookup and can
+return `has_game: false`. Use `next_game` from `/api/nfl/team/<team>`.
+
+### `GET /api/teams/<team_id>/roster?competition=`
+
+Roster / ESPN stats for one club.
+
+### `GET /api/h2h?team1=<team>&team2=<team>&mode=global`
+
+Live keys: `ok`, `team1_form`, `team2_form`, `h2h_data`, `h2h_data_reverse`,
+`h2h_total_games`.
+
+The older help text mentions `home` and `away`. The current handler reads
+`team1` and `team2`.
+
+---
+
+## 11. Leagues and cups
+
+### Hub
+
+```http
+GET /api/home/league-sidebar
+GET /api/league-leaders
+GET /api/help/all
+```
+
+`/api/home/league-sidebar`:
+
+```json
+{
+  "ok": true,
+  "leagues": [
+    { "dataset": "europe", "league": "England/Premier League", "winner": "Arsenal", "win_pct": 18.2 }
+  ]
+}
+```
+
+`/api/league-leaders`:
+
+```json
+{
+  "ok": true,
+  "leagues": [
+    {
+      "competition": "England/Premier League",
+      "predicted_winner": "Arsenal",
+      "predicted_winner_odds": 18.2,
+      "current_leader": "Arsenal",
+      "leader_source": "real"
+    }
+  ],
+  "cups": [
+    { "competition": "England/FA Cup", "predicted_winner": "Arsenal", "predicted_winner_odds": 12.0 }
+  ]
+}
+```
+
+MLS rows can also include `east_leader`, `west_leader`, `mls_cup_winner`.
+
+### `GET /api/league-data/<competition>`
+
+Competition path must be URL-encoded, for example
+`/api/league-data/England/Premier%20League`.
+
+Live top-level keys:
+
+```text
+ok, competition, format, predicted, real, bracket, fixtures,
+predicted_table, position_odds, winners_odds, real_table,
+simulations_run, qualification_zones, form_table, comparison, teams
+```
+
+Use:
+
+- `real.standings` or `real_table.groups[].entries` for the current table
+- `predicted_table` for the simulated finish
+- `qualification_zones` and row `qualification` for colored bands
+- `form_table.overall|home|away` for last-5 form tables
+- `comparison.biggest_gainers` / `biggest_fallers` for weekly movers
+- `teams` for names and logos
+- `fixtures` for remaining matches
+- `bracket` for cups, MLS, NWSL, and nations leagues
+
+Qualification zone object:
+
+```json
+{
+  "name": "Champions League",
+  "short_name": "UCL",
+  "positions": [1, 2, 3, 4],
+  "color": "#1976D2",
+  "type": "champions_league"
+}
+```
+
+Predicted table row keys:
+
+```text
+position, team, team_id, P, W, D, L, GF, GA, GD, Pts,
+PlayedReal, PlayedPred, win_league_pct, top4_pct, bottom3_pct,
+most_likely_position, most_likely_position_pct, position_odds,
+sim_runs, qualification
+```
+
+Real table row keys:
+
+```text
+team, team_id, rank, position, P, W, D, L, GF, GA, GD, Pts, qualification
+```
+
+Friendlies (`Club Friendlies`, `International/Friendly`) return an
+upcoming-only payload:
+
+```text
+ok, competition, upcoming_only, format, total, next_match_date,
+upcoming_games, generated_at_utc
+```
+
+`?compact=1` shrinks those game rows. There is no table.
+
+Nations League payloads add `tiers`, grouped tables, and two-legged
+`knockout_ties`.
+
+NWSL payloads add playoff `bracket`, `nwsl_winners_odds`, and
+`nwsl_playoffs`.
+
+### Cups
+
+```http
+GET /api/cup-data
+GET /api/cup-data/<competition>
+GET /api/cup-bracket?competition=<competition>
+GET /api/real-cup-data?competition=<competition>
+GET /api/world-cup
+GET /api/tournament/<key>
+GET /api/competition-data?competition=<competition>
+```
+
+`/api/cup-data` live shape:
+
+```json
+{
+  "ok": true,
+  "count": 11,
+  "cups": [
+    {
+      "competition": "England/FA Cup",
+      "format_style": "knockout",
+      "position_stages": [],
+      "path": "/api/cup-data/England/FA Cup"
+    }
+  ]
+}
+```
+
+Unmapped cup clubs stay `schedule_only` with `winner_label = "Schedule only"`.
+Do not invent a prediction for those rows.
+
+### Bulk tables
+
+```http
+GET /api/league-tables?mode=global
+GET /api/real-tables?competition=<optional>&refresh=1
+```
+
+Use these for admin or offline jobs. Consumer screens should load one
+competition through `/api/league-data`.
+
+---
+
+
+## 12. NFL
+
+NFL data is separate from soccer. Do not call soccer league-data for an NFL
+club. Soccer `/api/teams/catalog` does not list NFL clubs. Resolve NFL names
+with the NFL team routes.
+
+NFL win percentages, stage odds, and matchup probabilities are fractions
+from 0 to 1. Matchup sides also include `decimal` and `american`. Do not
+apply the soccer rule that multiplies values `<= 1` by 100 without labeling
+them as a fraction or converting them yourself.
+
+`gameday` is a calendar date (`YYYY-MM-DD`). Team abbreviations are the
+display ids (`BUF`, `MIA`). `name` is the full club name.
+
+Optional filters on the table endpoints:
+
+```text
+conference=AFC|NFC
+division=East|North|South|West
+runs=100..5000
+```
+
+`division` is applied only together with `conference`. Omit `runs` to use
+the stored simulation snapshot. A conference filter can add `odds`,
+`playoff_odds`, and `playoff_picture` even when the unfiltered standings
+response does not include them.
+
+Projected and playoff routes return 409 when the model is not trained.
+
+### `GET /api/nfl`
+### `GET /api/nfl/status`
+
+```text
+ok, model_ready, counts, last_ingest_utc, metrics, trained_at_utc, season
+```
+
+`GET /api/nfl` also returns `endpoints`. `metrics` includes `accuracy`,
+`brier`, `log_loss`, `holdout_season`, and `test_games`. `store` and
+`model` are filesystem paths. Do not show those paths in the consumer UI.
+
+### `GET /api/nfl/standings`
+### `GET /api/nfl/tables/real`
+
+Live real tables from completed regular-season games, ranked with NFL
+tiebreakers. Both routes return the same payload.
+
+```text
+ok, season, remaining_games, tiebreakers, real, overall, conferences,
+teams, player_leaders
+```
+
+`tiebreakers` is the display string `NFL division and conference procedures`.
+`real.rank_basis` describes the overall sort.
+
+Grouping:
+
+- `overall` and `real.overall`: 32 clubs, with `overall_rank`,
+  `conference_rank`, and `playoff_seed`
+- `conferences.AFC|NFC.table` and `real.conferences`: 16-club conference table
+- `conferences.<conf>.divisions.East|North|South|West`: 4-club division table
+
+Overall and conference rows:
+
+```text
+team, name, conference, division, w, l, t, played, pct, pf, pa, diff,
+division_record, conference_record, home_record, away_record,
+strength_of_victory, strength_of_schedule, division_rank, conference_rank,
+playoff_seed, overall_rank
+```
+
+Division rows use the same record fields and `division_rank`. They do not
+include `conference_rank`, `playoff_seed`, or `overall_rank`.
+
+`pct`, `strength_of_victory`, and `strength_of_schedule` are fractions.
+Records such as `division_record` are strings like `5-0`.
+
+`teams[abbr]`:
+
+```text
+profile: team, games, points_for, points_against, off_epa, def_epa,
+         takeaways, off_rank, def_rank
+qb: player_id, name, primary_id, backup, unavailable, injury_status, passing_epa
+players.passer / rusher / receiver:
+         player_id, name, team, position, passing_yards, passing_tds,
+         rushing_yards, rushing_tds, receiving_yards, receiving_tds, receptions
+```
+
+`player_leaders` lists use the same player keys:
+
+```text
+passing_yards, rushing_yards, receiving_yards
+```
+
+### `GET /api/nfl/tables/projected`
+
+```text
+ok, season, simulation_runs, remaining_games, projected, odds, note
+```
+
+`projected.overall` and `projected.conferences` use the same grouping as
+the real tables. Each projected row includes:
+
+```text
+team, name, conference, division, expected_wins, expected_losses,
+expected_ties, expected_pf, expected_pa, division_pct, playoff_pct,
+bye_pct, wild_card_pct, divisional_pct, conference_game_pct,
+conference_pct, super_bowl_pct, division_position_odds, playoff_seed_odds,
+division_rank, conference_rank, overall_rank
+```
+
+`division_position_odds` keys are `"1"` through `"4"`.
+`playoff_seed_odds` keys are `"1"` through `"7"`.
+
+`odds.overall`, `odds.conferences`, and `odds.divisions` repeat those rows.
+`odds.divisions` is keyed like `AFC East`.
+
+### `GET /api/nfl/playoffs`
+
+```text
+ok, season, simulation_runs, remaining_games, playoffs, playoff_odds,
+playoff_picture
+```
+
+`playoff_picture` and `playoffs.real_seeds` are the current conference
+seeds: `{conference, seeds: [{seed, team, name, division_winner}]}`.
+
+`playoffs.projected_seeds[]` adds `seed_pct` on each seed and a `bracket`.
+Wild-card bracket rows:
+
+```text
+round, home_seed, away_seed, home_team, away_team,
+home_advance_pct, away_advance_pct
+```
+
+The number-one seed row uses `round: "bye"` with `seed`, `team`, and
+`seed_pct`.
+
+`playoffs.winners`: `afc`, `nfc`, and `super_bowl`, each
+`{team, name, pct}`.
+
+`playoffs.stage_odds[]` and `playoff_odds[]`:
+
+```text
+team, name, conference, division, division_pct, playoff_pct, bye_pct,
+wild_card_pct, divisional_pct, conference_game_pct, conference_pct,
+super_bowl_pct, division_position_odds, playoff_seed_odds
+```
+
+`conference_pct` is the chance to reach the Super Bowl.
+`super_bowl_pct` is the chance to win it.
+`conference_game_pct` is the chance to reach the conference championship.
+
+Playoff format: 7 seeds per conference, seed 1 bye, wild card 2v7, 3v6, 4v5.
+
+### `GET /api/nfl/tables`
+
+Combined payload:
+
+```text
+ok, season, simulation_runs, remaining_games, tiebreakers, note,
+real, projected, odds, playoffs, conferences, overall,
+playoff_picture, playoff_odds
+```
+
+Prefer the separate standings, projected, and playoff endpoints for each
+screen.
+
+### `GET /api/nfl/team?team=BUF`
+### `GET /api/nfl/team/BUF`
+
+NFL team page. The same payload is returned by `/api/team/BUF`,
+`/api/team?team=Bills`, `/api/team/Bills/overview`, and
+`/api/team-overview?team=BUF`. Accepts abbreviation, nickname, or full name.
+
+```text
+ok, sport, season, team, name, conference, division, standing,
+division_table, profile, qb, players, recent_games, upcoming_games,
+next_game, odds
+```
+
+`sport` is `nfl`. `standing` uses the overall real-table row.
+`division_table` is that club's division. `profile`, `qb`, `players`, and
+`odds` match the standings and playoff shapes above.
+
+`recent_games[]`:
+
+```text
+game_id, week, gameday, opponent, home, home_team, away_team,
+team_score, opponent_score, qb, result
+```
+
+`result` is `W`, `L`, or `T`. `upcoming_games[]` use the same keys except
+`result`, and scores are null.
+
+`next_game` adds `matchup` when the model is trained. `matchup.home` and
+`matchup.away` are `{probability, decimal, american}`.
+
+`/api/team/<team>/next-game` and `/api/team/next-game?team=` still return
+the soccer next-game shape for NFL names, and that lookup can be empty.
+Read `next_game` from the NFL team page.
+
+Do not render soccer fields on this page: `form`, `season_averages`,
+`last_game_lineup`, shots, corners, or draws.
+
+Unknown NFL names with `mode=nfl` or `competition=nfl` return HTTP 200
+with `{ok: false, sport: "nfl", error}`.
+
+### `GET /api/nfl/matchup?team_a=BUF&team_b=MIA`
+
+Optional `home=BUF` forces the home side. Aliases `home` and `away` are
+accepted for `team_a` and `team_b`.
+
+```text
+ok, home_team, away_team, scheduled, home, away, features,
+home_qb, away_qb, home_profile, away_profile, season_decay
+```
+
+`home` and `away`: `probability`, `decimal`, `american`.
+`scheduled` is the matching season game when one exists, otherwise null.
+`features` are model inputs. Show them only on a debug or model screen.
+
+## 13. Accuracy, stats, help, legal
+
+```http
+GET /api/accuracy?window=30d|90d|season&competition=&min_games=1
+GET /api/stats
+GET /api/scorers
+GET /api/help
+GET /api/help/all
+GET /api/legal
+GET /api/legal/privacy
+GET /api/legal/terms
+GET /api/legal/subscriptions
+GET /api/info/changes
+GET /api/info/roadmap
+GET /api/info/upcoming
+GET /api/last-refresh
+GET /api/health
+```
+
+Accuracy metrics: `n`, `hit_rate`, `brier`, `log_loss`, `rps`, `skill`,
+`draw_pred`, `draw_actual`.
+
+`/api/legal` returns `documents[]` with `id`, `title`, `effective_date`,
+`url`, `api_url`.
+
+---
+
+## 14. Device notifications and Live Activities
+
+These are client registration APIs, not page content.
+
+Public device routes:
+
+```http
+POST /api/notifications/register
+POST /api/notifications/unregister
+POST /api/notifications/subscribe
+POST /api/notifications/unsubscribe
+POST /api/notifications/subscribe/team
+POST /api/notifications/unsubscribe/team
+GET  /api/notifications/preferences?token=
+GET  /api/notifications?limit=20&match_id=&sync_key=&team=&type=
+POST /api/live-activities/register
+POST /api/live-activities/unregister
+POST /api/live-activities/settings
+GET  /api/live-activities/settings?device_token=
+POST /api/live-activities/channel
+POST /api/live-activities/push-to-start/register
+POST /api/live-activities/push-to-start/unregister
+```
+
+Registering a device follows nothing. The UI must subscribe to a match
+(`match_id` and/or `sync_key`) or a team (`team` or `team_id`).
+Notifications are all events. An `events` field is accepted and ignored.
+
+`POST /api/notifications/register` body:
+
+```text
+token | device_token | push_token
+platform, environment
+push_to_start_token
+favorite_teams | teams | team
+matches | match_ids | match_id
+frequent_updates, activities_enabled, supports_broadcast, ios_version
+```
+
+`favorite_teams` may be names or objects with `team`, `team_id`, and
+`competition`. The reply includes `registered`, `teams_subscribed`,
+`matches_subscribed`, and `push_to_start_registered`.
+
+`POST /api/notifications/subscribe` body: `token`, plus `match_id` and/or
+`sync_key`, or `team` / `team_id`, and optional `competition`.
+
+`POST /api/notifications/subscribe/team` body: `token`, and `team` or
+`team_id`, optional `competition`.
+
+`GET /api/notifications/preferences?token=` returns `matches`, `teams`,
+`team_ids`, `followed_teams`, `followed_matches`, and `available_events`.
+
+`GET /api/notifications` returns the in-app feed. Query: `limit`,
+`match_id`, `sync_key`, `team`, `type`. Live capture:
+
+```json
+{ "ok": true }
+```
+
+Live Activity bodies:
+
+- register: `activity_token` and `match_id`, or `channel_id` plus
+  `device_token` and `match_id` / `sync_key`
+- push-to-start register: `push_to_start_token` and `device_token`
+- settings: `device_token` plus `frequent_updates_enabled`,
+  `activities_enabled`, `ios_version`, `supports_broadcast`
+- channel: `match_id` and/or `sync_key`, optional `competition` and
+  `environment`. A 503 with `fallback: "token"` means use token-based
+  Live Activities.
+
+Admin broadcast, test pushes, and Live Activity update/end require
+`X-Admin-Token` or `Authorization: Bearer <MUTATION_API_TOKEN>`. A consumer
+frontend must not call those routes.
+
+---
+
+## 15. Optional write queries
+
+Use only on an explicit prediction tool screen.
+
+```http
+POST /api/predict
+POST /api/predict/mls
+POST /api/predict/extra
+```
+
+JSON body: `home_team`, `away_team`, and mode where required.
+
+```http
+GET|POST /api/redeem?code=
+```
+
+POST body may send `{ "code": "..." }`. A valid code returns
+`{ "ok": true, "value": ... }`. An unknown code returns
+`{ "ok": false, "error": "unknown code" }`.
+
+---
+
+## 16. Complete frontend query list
+
+```text
+GET  /api/startup
+GET  /api/bootstrap
+GET  /api/today
+GET  /api/today/compact
+GET  /api/live-scores
+GET  /api/live-scores/compact
+GET  /api/live-scores/stream
+GET  /api/live-score-history
+GET  /api/past-live-scores
+GET  /api/match/<match_id|sync_key>
+GET  /api/match?match_id=&sync_key=
+GET  /api/upcoming/<mode>
+GET  /api/home/upcoming
+GET  /api/home/league-sidebar
+GET  /api/past-games
+GET  /api/mobile/widget
+GET  /api/teams
+GET  /api/teams/catalog
+GET  /api/team
+GET  /api/team/<team>
+GET  /api/team/<team>/overview
+GET  /api/team-overview
+GET  /api/team/next-game
+GET  /api/team/<team>/next-game
+GET  /api/teams/<team_id>/roster
+GET  /api/h2h
+GET  /api/league-data/<competition>
+GET  /api/cup-data
+GET  /api/cup-data/<competition>
+GET  /api/cup-bracket
+GET  /api/real-cup-data
+GET  /api/world-cup
+GET  /api/tournament/<key>
+GET  /api/competition-data
+GET  /api/league-tables
+GET  /api/real-tables
+GET  /api/league-leaders
+GET  /api/accuracy
+GET  /api/stats
+GET  /api/scorers
+GET  /api/nfl
+GET  /api/nfl/status
+GET  /api/nfl/standings
+GET  /api/nfl/tables/real
+GET  /api/nfl/tables/projected
+GET  /api/nfl/playoffs
+GET  /api/nfl/tables
+GET  /api/nfl/team?team=
+GET  /api/nfl/team/<team>
+GET  /api/nfl/matchup?team_a=&team_b=
+GET  /api/help
+GET  /api/help/all
+GET  /api/legal
+GET  /api/legal/<doc_id>
+GET  /api/info/changes
+GET  /api/info/roadmap
+GET  /api/info/upcoming
+GET  /api/health
+GET  /api/last-refresh
+GET  /api/notifications
+POST /api/notifications/register
+POST /api/notifications/unregister
+POST /api/notifications/subscribe
+POST /api/notifications/unsubscribe
+POST /api/notifications/subscribe/team
+POST /api/notifications/unsubscribe/team
+GET  /api/notifications/preferences
+POST /api/live-activities/register
+POST /api/live-activities/unregister
+POST /api/live-activities/settings
+GET  /api/live-activities/settings
+POST /api/live-activities/channel
+POST /api/live-activities/push-to-start/register
+POST /api/live-activities/push-to-start/unregister
+POST /api/predict
+POST /api/predict/mls
+POST /api/predict/extra
+GET|POST /api/redeem
+```
+
+Out of scope for a consumer frontend:
+
+```text
+/api/admin/*
+/api/debug/*
+/api/test/*
+/api/refresh
+/api/retrain
+/api/pipeline/*
+/api/notifications POST broadcast
+/api/live-activities/update
+/api/live-activities/end
+/api/team-mappings/*
+/api/nfl/pipeline
+POST /api/nfl/refresh
+POST /api/nfl/retrain
+POST /api/nfl/train
+```
+
+---
+
+## 17. UI design constraints
+
+- Launch from `/api/startup`. Target a small first payload.
+- Schedule screens should request one date at a time.
+- Match detail is on demand.
+- Show live score, clock, scorers, and cards from compact live rows.
+- Show 1X2 probabilities and `winner_label` on upcoming cards.
+- If `has_prediction` is false, show the fixture as schedule-only.
+- League pages need real table, predicted table, qualification colors,
+  form table, and weekly movers.
+- Cup pages need rounds / ties, including two-legged aggregates when present.
+- Soccer team pages need overview ratings, season averages, last 5, and next game.
+- NFL team pages need standing, division table, profile ranks, quarterback,
+  player leaders, recent games, next game, and playoff odds. If `sport` is
+  `nfl`, do not render soccer shots, draws, or lineups.
+- NFL standings, projected tables, and playoffs are separate queries.
+- NFL percentages are fractions from 0 to 1. Group real and projected
+  tables by division, conference, and overall.
+- Read an NFL club's next game from the NFL team page.
+- Always support lookup by `sync_key` before `match_id` exists.
+- Keep women's and men's clubs separate.
+- Format percents only after checking whether the number is already scaled.
+- Convert UTC timestamps to the user's zone for display. Card dates are ET.
+- Handle empty arrays. This capture had upcoming fixtures and live games,
+  but no past-games rows and a null last refresh.
+
+---
+
+## 18. Minimal TypeScript shapes
+
+```ts
+type Prob = number; // 0-1 or 0-100
+
+interface TeamNames {
+  team_id?: string;
+  full_name?: string;
+  short_name?: string;
+  abbreviation?: string;
+  team_logo?: string;
+}
+
+interface MatchCard {
+  competition: string;
+  match_id?: string | null;
+  sync_key: string;
+  match_date_iso: string;
+  match_datetime_utc?: string;
+  time_label?: string;
+  home_team: string;
+  away_team: string;
+  home_team_id?: string;
+  away_team_id?: string;
+  home_team_logo?: string;
+  away_team_logo?: string;
+  home_score?: number | null;
+  away_score?: number | null;
+  status?: "pre" | "in" | "post" | string;
+  clock?: string;
+  predicted_result?: "H" | "D" | "A" | string;
+  winner_label?: string;
+  prob_home?: Prob;
+  prob_draw?: Prob;
+  prob_away?: Prob;
+  has_prediction?: boolean;
+  schedule_only?: boolean | string;
+}
+
+interface MatchDetailResponse {
+  ok: boolean;
+  source: string;
+  game: MatchCard & Record<string, unknown>;
+}
+
+interface StartupResponse {
+  ok: boolean;
+  server_time_utc: string;
+  today_date: string;
+  poller: Record<string, unknown>;
+  live_scores: { total_games: number; competitions: Record<string, { games: MatchCard[] }> };
+  upcoming_today: { total_games: number; games: MatchCard[] };
+}
+
+interface NflOdds {
+  probability: number; // 0-1
+  decimal: number;
+  american: number;
+}
+
+interface NflStandingRow {
+  team: string;
+  name: string;
+  conference: "AFC" | "NFC" | string;
+  division: string;
+  w: number;
+  l: number;
+  t: number;
+  pct: number; // 0-1
+  pf: number;
+  pa: number;
+  diff: number;
+  division_rank?: number;
+  conference_rank?: number;
+  playoff_seed?: number | null;
+  overall_rank?: number;
+}
+
+interface NflTeamPage {
+  ok: boolean;
+  sport: "nfl";
+  team: string;
+  name: string;
+  conference: string;
+  division: string;
+  standing: NflStandingRow;
+  division_table: NflStandingRow[];
+  recent_games: Array<Record<string, unknown>>;
+  upcoming_games: Array<Record<string, unknown>>;
+  next_game: Record<string, unknown> | null;
+  odds: Record<string, unknown> | null;
+}
+```
+
+When a field is missing, hide that UI block. Do not treat a missing
+`match_id` as an error.
