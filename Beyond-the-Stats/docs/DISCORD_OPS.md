@@ -58,7 +58,8 @@ BTS_API_BASE=http://127.0.0.1:8000
    Launchd / reboot also starts the bot at the beginning of backend boot.
 
 `python startbts stop` stops the backend and the bot. `python startbts status`
-shows whether the bot process is running. Logs go to
+shows whether the bot process is running. Only one bot process is kept, so a
+second copy cannot kick the first one offline. Logs go to
 `Output/Logs/discord_ops_bot.log`. Type `/bts ping` in
 `DISCORD_CHANNEL_ID`. Prefix commands such as `!bts ping` work when
 Message Content Intent is enabled, or when you mention the bot.

@@ -39,6 +39,15 @@ except Exception:  # pragma: no cover - psutil is optional
     _HAS_PSUTIL = False
 
 
+def _is_discord_ops_bot(proc: object) -> bool:
+    """Keep the companion Gateway process out of the backend RAM budget."""
+    try:
+        cmdline = " ".join(proc.cmdline())  # type: ignore[attr-defined]
+    except Exception:
+        return False
+    return "discord_ops_bot.py" in cmdline
+
+
 def _rss_bytes_fallback() -> int:
     """Best-effort RSS read without psutil. Returns 0 on failure."""
     try:
@@ -158,7 +167,11 @@ class MemoryMonitor:
             # server itself is small while the pipeline tree holds the GBs,
             # so the kernel OOM killer fired instead of this monitor.
             try:
-                tree = [self._proc] + list(self._proc.children(recursive=True))
+                tree = [self._proc] + [
+                    child
+                    for child in self._proc.children(recursive=True)
+                    if not _is_discord_ops_bot(child)
+                ]
                 rss = int(sum(p.memory_info().rss for p in tree))
                 source = "psutil-tree"
             except Exception:

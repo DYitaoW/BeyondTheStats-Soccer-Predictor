@@ -185,11 +185,25 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
     def test_ensure_leaves_running_bot(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp)
-            with mock.patch.object(discord_bot_process, "discord_ops_bot_pid", return_value=99):
+            with mock.patch.object(discord_bot_process, "_keep_one_discord_bot", return_value=99):
                 with mock.patch.object(discord_bot_process.subprocess, "Popen") as popen:
                     pid = discord_bot_process.ensure_discord_ops_bot(app, printer=lambda _msg: None)
             self.assertEqual(pid, 99)
             popen.assert_not_called()
+
+    def test_keep_one_bot_stops_extras(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            log_dir = app / "Output" / "Logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "discord_ops_bot.pid").write_text("11", encoding="utf-8")
+            stopped: list[int] = []
+            with mock.patch.object(discord_bot_process, "list_discord_ops_bot_pids", return_value=[11, 22]):
+                with mock.patch.object(discord_bot_process, "_terminate_pid", side_effect=stopped.append):
+                    keep = discord_bot_process._keep_one_discord_bot(app, lambda _msg: None)
+            self.assertEqual(keep, 11)
+            self.assertEqual(stopped, [22])
+            self.assertEqual((log_dir / "discord_ops_bot.pid").read_text(encoding="utf-8"), "11")
 
     def test_stop_terminates_matching_pid(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -205,10 +219,11 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
             def _kill(_pid, _sig):
                 running["alive"] = False
 
-            with mock.patch.object(discord_bot_process, "_pid_is_running", side_effect=_alive):
-                with mock.patch.object(discord_bot_process, "_pid_looks_like_discord_bot", return_value=True):
-                    with mock.patch.object(discord_bot_process.os, "kill", side_effect=_kill) as kill:
-                        startbts.stop_discord_ops_bot(app)
+            with mock.patch.object(discord_bot_process, "list_discord_ops_bot_pids", return_value=[99]):
+                with mock.patch.object(discord_bot_process, "_pid_is_running", side_effect=_alive):
+                    with mock.patch.object(discord_bot_process, "_pid_looks_like_discord_bot", return_value=True):
+                        with mock.patch.object(discord_bot_process.os, "kill", side_effect=_kill) as kill:
+                            startbts.stop_discord_ops_bot(app)
             kill.assert_called_with(99, discord_bot_process.signal.SIGTERM)
             self.assertFalse((log_dir / "discord_ops_bot.pid").exists())
 

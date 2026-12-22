@@ -7,16 +7,22 @@ backend use REST and do not need this process; ``!bts`` commands do.
 """
 from __future__ import annotations
 
+import fcntl
 import os
 import signal
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 DISCORD_BOT_PID_NAME = "discord_ops_bot.pid"
 DISCORD_BOT_LOG_NAME = "discord_ops_bot.log"
+DISCORD_BOT_LOCK_NAME = "discord_ops_bot.lock"
+DISCORD_BOT_START_LOCK_NAME = "discord_ops_bot.start.lock"
+
+_INSTANCE_LOCK_FH = None
 
 Printer = Callable[[str], None]
 
@@ -119,6 +125,14 @@ def discord_ops_bot_pid_path(app_dir: Path) -> Path:
     return app_dir / "Output" / "Logs" / DISCORD_BOT_PID_NAME
 
 
+def discord_ops_bot_lock_path(app_dir: Path) -> Path:
+    return app_dir / "Output" / "Logs" / DISCORD_BOT_LOCK_NAME
+
+
+def discord_ops_bot_start_lock_path(app_dir: Path) -> Path:
+    return app_dir / "Output" / "Logs" / DISCORD_BOT_START_LOCK_NAME
+
+
 def _pid_is_running(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -140,7 +154,7 @@ def _pid_looks_like_discord_bot(pid: int) -> bool:
     if not command:
         try:
             command = subprocess.check_output(
-                ["ps", "-p", str(pid), "-o", "command="],
+                ["ps", "-ww", "-p", str(pid), "-o", "args="],
                 text=True,
                 stderr=subprocess.DEVNULL,
             )
@@ -149,17 +163,90 @@ def _pid_looks_like_discord_bot(pid: int) -> bool:
     return "discord_ops_bot.py" in command
 
 
+def list_discord_ops_bot_pids() -> list[int]:
+    """Return live PIDs whose command line is the Discord ops companion."""
+    found: list[int] = []
+    proc_root = Path("/proc")
+    if proc_root.is_dir():
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid == os.getpid():
+                continue
+            if _pid_is_running(pid) and _pid_looks_like_discord_bot(pid):
+                found.append(pid)
+        return sorted(found)
+    try:
+        output = subprocess.check_output(
+            ["ps", "-axww", "-o", "pid=", "-o", "args="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return []
+    for line in output.splitlines():
+        stripped = line.strip()
+        if not stripped or "discord_ops_bot.py" not in stripped:
+            continue
+        pid_text = stripped.split(None, 1)[0]
+        try:
+            pid = int(pid_text)
+        except ValueError:
+            continue
+        if pid != os.getpid() and _pid_is_running(pid):
+            found.append(pid)
+    return sorted(set(found))
+
+
 def discord_ops_bot_pid(app_dir: Path) -> int | None:
     pid_path = discord_ops_bot_pid_path(app_dir)
-    if not pid_path.is_file():
-        return None
+    if pid_path.is_file():
+        try:
+            pid = int(pid_path.read_text(encoding="utf-8").strip())
+        except Exception:
+            pid = 0
+        if pid and _pid_is_running(pid) and _pid_looks_like_discord_bot(pid):
+            return pid
+    live = list_discord_ops_bot_pids()
+    return live[0] if live else None
+
+
+@contextmanager
+def _start_lock(app_dir: Path) -> Iterator[None]:
+    lock_path = discord_ops_bot_start_lock_path(app_dir)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+", encoding="utf-8")
     try:
-        pid = int(pid_path.read_text(encoding="utf-8").strip())
-    except Exception:
-        return None
-    if _pid_is_running(pid) and _pid_looks_like_discord_bot(pid):
-        return pid
-    return None
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        handle.close()
+
+
+def acquire_discord_bot_singleton(app_dir: Path) -> bool:
+    """Hold an exclusive lock for this companion process. False if another bot owns it."""
+    global _INSTANCE_LOCK_FH
+    if _INSTANCE_LOCK_FH is not None:
+        return True
+    lock_path = discord_ops_bot_lock_path(app_dir)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return False
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    _INSTANCE_LOCK_FH = handle
+    return True
 
 
 def _append_discord_bot_log(app_dir: Path, message: str) -> Path:
@@ -177,34 +264,66 @@ def _discord_child_env(app_dir: Path) -> dict[str, str]:
     return env
 
 
-def stop_discord_ops_bot(app_dir: Path, *, printer: Optional[Printer] = print) -> None:
-    emit = printer or _noop_print
-    pid_path = discord_ops_bot_pid_path(app_dir)
-    pid = None
-    if pid_path.is_file():
+def _terminate_pid(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.time() + 5.0
+    while time.time() < deadline and _pid_is_running(pid):
+        time.sleep(0.1)
+    if _pid_is_running(pid):
         try:
-            pid = int(pid_path.read_text(encoding="utf-8").strip())
-        except Exception:
-            pid = None
-    if pid and _pid_is_running(pid) and _pid_looks_like_discord_bot(pid):
-        emit(f"[+] Stopping Discord ops bot (pid {pid})...")
-        try:
-            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
-        deadline = time.time() + 5.0
-        while time.time() < deadline and _pid_is_running(pid):
-            time.sleep(0.1)
-        if _pid_is_running(pid):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
+
+
+def stop_discord_ops_bot(app_dir: Path, *, printer: Optional[Printer] = print) -> None:
+    emit = printer or _noop_print
+    with _start_lock(app_dir):
+        _stop_discord_ops_bot_unlocked(app_dir, emit)
+
+
+def _stop_discord_ops_bot_unlocked(app_dir: Path, emit: Printer) -> None:
+    pid_path = discord_ops_bot_pid_path(app_dir)
+    pids = set(list_discord_ops_bot_pids())
+    if pid_path.is_file():
+        try:
+            file_pid = int(pid_path.read_text(encoding="utf-8").strip())
+        except Exception:
+            file_pid = 0
+        if file_pid and _pid_is_running(file_pid) and _pid_looks_like_discord_bot(file_pid):
+            pids.add(file_pid)
+    if pids:
+        emit(f"[+] Stopping Discord ops bot (pid {', '.join(str(pid) for pid in sorted(pids))})...")
+        for pid in sorted(pids):
+            _terminate_pid(pid)
         emit("[+] Discord ops bot stopped.")
     try:
         pid_path.unlink(missing_ok=True)
     except Exception:
         pass
+
+
+def _keep_one_discord_bot(app_dir: Path, printer: Printer) -> int | None:
+    live = list_discord_ops_bot_pids()
+    recorded = None
+    pid_path = discord_ops_bot_pid_path(app_dir)
+    if pid_path.is_file():
+        try:
+            recorded = int(pid_path.read_text(encoding="utf-8").strip())
+        except Exception:
+            recorded = None
+    keep = recorded if recorded in live else (live[0] if live else None)
+    extras = [pid for pid in live if pid != keep]
+    for pid in extras:
+        printer(f"[+] Stopping extra Discord ops bot (pid {pid}) so only one Gateway session stays connected.")
+        _terminate_pid(pid)
+    if keep is not None:
+        pid_path.parent.mkdir(parents=True, exist_ok=True)
+        pid_path.write_text(str(keep), encoding="utf-8")
+    return keep
 
 
 def start_discord_ops_bot(
@@ -224,8 +343,13 @@ def start_discord_ops_bot(
     connected command listener.
     """
     emit = printer or _noop_print
+    with _start_lock(app_dir):
+        return _start_discord_ops_bot_locked(app_dir, restart=restart, emit=emit)
+
+
+def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer) -> int | None:
     if not restart:
-        existing = discord_ops_bot_pid(app_dir)
+        existing = _keep_one_discord_bot(app_dir, emit)
         if existing is not None:
             log_path = _append_discord_bot_log(
                 app_dir,
@@ -236,7 +360,7 @@ def start_discord_ops_bot(
             return existing
 
     mode = discord_ops_bot_mode(app_dir)
-    stop_discord_ops_bot(app_dir, printer=emit)
+    _stop_discord_ops_bot_unlocked(app_dir, emit)
     env_files = ", ".join(
         f"{path} ({'found' if path.is_file() else 'missing'})"
         for path in _env_file_candidates(app_dir)

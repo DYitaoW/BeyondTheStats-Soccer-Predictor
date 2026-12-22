@@ -31,6 +31,7 @@ SP_DIR = Path(__file__).resolve().parent.parent
 if str(SP_DIR) not in sys.path:
     sys.path.insert(0, str(SP_DIR))
 
+from shared.discord_bot_process import acquire_discord_bot_singleton  # noqa: E402
 from shared.discord_ops import (  # noqa: E402
     BackendHealthWatch,
     discord_ops_configured,
@@ -587,6 +588,9 @@ def main(argv: list[str] | None = None) -> int:
     api_base = _api_base(args.api_base)
     if args.test:
         return send_test_message()
+    if not acquire_discord_bot_singleton(SP_DIR):
+        LOG.error("[discord] another Discord ops bot is already running; exiting to avoid a Gateway conflict")
+        return 0
     if args.poll_only or not (os.environ.get("DISCORD_BOT_TOKEN") or "").strip():
         return run_poll_only(api_base, args.interval)
     return run_gateway_bot(api_base, args.interval)
