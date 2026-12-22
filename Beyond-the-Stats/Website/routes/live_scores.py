@@ -1674,6 +1674,11 @@ def _startup_upcoming_today(today_str: str) -> list[dict]:
         if db_rows:
             feed = list(db_rows)
     feed = regional_espn_schedule_fallback(feed)
+    try:
+        from upcoming_match_keys import attach_upcoming_espn_match_keys
+        feed = attach_upcoming_espn_match_keys(feed)
+    except Exception as exc:
+        logger.warning("[startup] ESPN match-id attach failed: %s", exc)
     out = [
         _to_compact_upcoming_row(r) for r in feed
         if str(r.get("match_date_iso", "")).strip() == today_str
