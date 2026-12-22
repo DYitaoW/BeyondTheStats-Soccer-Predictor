@@ -266,10 +266,13 @@ def _discord_child_env(app_dir: Path) -> dict[str, str]:
 
         ca_path = ensure_ssl_certs()
         if ca_path:
-            env.setdefault("SSL_CERT_FILE", ca_path)
+            current = (env.get("SSL_CERT_FILE") or "").strip()
+            if not current or not os.path.isfile(current):
+                env["SSL_CERT_FILE"] = ca_path
             env.setdefault("REQUESTS_CA_BUNDLE", ca_path)
     except Exception:
         pass
+    env["PYTHONUNBUFFERED"] = "1"
     return env
 
 
@@ -396,7 +399,7 @@ def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer
     pid_path = discord_ops_bot_pid_path(app_dir)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     py_bin = find_python_bin(app_dir, require_discord=(mode == "bot"))
-    cmd = [str(py_bin), str(script)]
+    cmd = [str(py_bin), "-u", str(script)]
     if mode == "poll":
         cmd.append("--poll-only")
     if mode == "bot" and not _python_can_import(py_bin, "discord"):
@@ -412,6 +415,7 @@ def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer
     log_fh = log_path.open("a", encoding="utf-8")
     log_fh.write(f"[discord-bot] starting Discord ops bot mode={mode} python={py_bin}\n")
     log_fh.flush()
+    log_offset = log_path.stat().st_size if log_path.is_file() else 0
     try:
         proc = subprocess.Popen(
             cmd,
@@ -427,11 +431,10 @@ def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer
         return None
     log_fh.close()
     pid_path.write_text(str(proc.pid), encoding="utf-8")
-    log_offset = log_path.stat().st_size if log_path.is_file() else 0
     ready = _wait_for_bot_ready(proc, log_path, mode, start_offset=log_offset)
     if proc.poll() is not None:
         emit(f"[!] Discord ops bot exited during startup (rc={proc.returncode}). See {log_path}")
-        _emit_log_tail(log_path, emit)
+        _emit_log_tail(log_path, emit, start_offset=log_offset)
         try:
             pid_path.unlink(missing_ok=True)
         except Exception:
@@ -444,18 +447,26 @@ def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer
         emit(f"[!] Discord ops bot : process is running (pid {proc.pid}) but login is not confirmed yet")
     emit(f"    Log: {log_path}")
     if not ready:
-        _emit_log_tail(log_path, emit)
+        _emit_log_tail(log_path, emit, start_offset=log_offset)
     return proc.pid
 
 
-def _emit_log_tail(log_path: Path, emit: Printer, lines: int = 12) -> None:
+def _emit_log_tail(
+    log_path: Path,
+    emit: Printer,
+    lines: int = 30,
+    start_offset: int = 0,
+) -> None:
     try:
-        content = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with log_path.open("r", encoding="utf-8", errors="replace") as handle:
+            handle.seek(max(0, start_offset))
+            content = handle.read().splitlines()
     except Exception:
         return
-    if not content:
-        return
     emit("    Recent Discord bot log:")
+    if not content:
+        emit("      (no new log lines from this start)")
+        return
     for line in content[-max(1, lines) :]:
         emit(f"      {line}")
 
