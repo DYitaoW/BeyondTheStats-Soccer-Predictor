@@ -151,6 +151,16 @@ class NflApiTests(unittest.TestCase):
         self.assertAlmostEqual(payload["home"]["probability"] + payload["away"]["probability"], 1.0, places=3)
         self.assertIn("american", payload["home"])
 
+    def test_team_report_returns_ranks_and_quarterback(self):
+        response = self.client.get("/api/nfl/team", params={"team": "Bills"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["team"], "BUF")
+        self.assertIn("off_rank", payload["profile"])
+        self.assertIn("def_rank", payload["profile"])
+        self.assertIn("backup", payload["qb"])
+
     def test_tables_include_divisions_and_playoff_odds(self):
         response = self.client.get("/api/nfl/tables", params={"runs": "100", "conference": "AFC", "division": "East"})
         self.assertEqual(response.status_code, 200, response.text)

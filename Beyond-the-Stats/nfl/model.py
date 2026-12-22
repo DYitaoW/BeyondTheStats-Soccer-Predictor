@@ -32,6 +32,10 @@ def data_fingerprint(conn) -> str:
     payload = {
         "games": counts["nfl_games"],
         "team_weeks": counts["nfl_team_week"],
+        "player_weeks": counts.get("nfl_player_week"),
+        "injuries": counts.get("nfl_injuries"),
+        "feature_names": list(features.FEATURE_NAMES),
+        "season_decay": features.SEASON_DECAY,
         "scored": int(last["n"] or 0),
         "last_gameday": last["gameday"],
     }
@@ -58,10 +62,12 @@ def train_model(
 
         games = store.load_games(conn)
         team_weeks = store.load_team_week_index(conn)
+        qb_weeks = store.load_qb_week_index(conn)
+        injuries = store.load_injury_index(conn)
     finally:
         conn.close()
 
-    rows = features.build_training_rows(games, team_weeks)
+    rows = features.build_training_rows(games, team_weeks, qb_weeks, injuries)
     if len(rows) < 50:
         raise RuntimeError(f"Need at least 50 completed NFL games with prior history, found {len(rows)}")
 
@@ -81,7 +87,12 @@ def train_model(
         ]
     )
     x_train, y_train = _matrix(train_rows)
-    model.fit(x_train, y_train)
+    reference = max(int(row["season"]) for row in train_rows if row.get("season") is not None)
+    weights = np.array(
+        [features.season_weight(int(row["season"]), reference) for row in train_rows],
+        dtype=float,
+    )
+    model.fit(x_train, y_train, clf__sample_weight=weights)
 
     metrics = {"holdout_season": holdout, "train_games": len(train_rows), "test_games": len(test_rows)}
     if test_rows:
@@ -97,13 +108,33 @@ def train_model(
             }
         )
 
+    # The saved model includes the current season at full weight. Older seasons
+    # stay in training, discounted by SEASON_DECAY for each year of age.
+    production = Pipeline(
+        [
+            ("scale", StandardScaler()),
+            ("clf", LogisticRegression(max_iter=500)),
+        ]
+    )
+    x_all, y_all = _matrix(rows)
+    newest = max(int(row["season"]) for row in rows if row.get("season") is not None)
+    all_weights = np.array(
+        [features.season_weight(int(row["season"]), newest) for row in rows],
+        dtype=float,
+    )
+    production.fit(x_all, y_all, clf__sample_weight=all_weights)
+    metrics["season_decay"] = features.SEASON_DECAY
+    metrics["weight_reference_season"] = newest
+    metrics["production_games"] = len(rows)
+
     bundle = {
-        "model": model,
+        "model": production,
         "feature_names": list(features.FEATURE_NAMES),
         "fingerprint": fingerprint,
         "metrics": metrics,
         "trained_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "target": "home_win",
+        "season_decay": features.SEASON_DECAY,
     }
     dest.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, dest)
@@ -118,6 +149,7 @@ def predict_home_win(
     model_path: Optional[Path] = None,
     home_rest: Optional[int] = None,
     away_rest: Optional[int] = None,
+    scheduled: Optional[dict] = None,
 ) -> dict:
     dest = Path(model_path) if model_path is not None else nfl_model_file()
     bundle = joblib.load(dest)
@@ -125,6 +157,8 @@ def predict_home_win(
     try:
         games = store.load_games(conn)
         team_weeks = store.load_team_week_index(conn)
+        qb_weeks = store.load_qb_week_index(conn)
+        injuries = store.load_injury_index(conn)
     finally:
         conn.close()
     row = features.features_for_matchup(
@@ -134,6 +168,14 @@ def predict_home_win(
         away_team=away_team,
         home_rest=home_rest,
         away_rest=away_rest,
+        qb_weeks=qb_weeks,
+        injuries=injuries,
+        home_qb_id=str((scheduled or {}).get("home_qb_id") or ""),
+        away_qb_id=str((scheduled or {}).get("away_qb_id") or ""),
+        home_qb_name=str((scheduled or {}).get("home_qb_name") or ""),
+        away_qb_name=str((scheduled or {}).get("away_qb_name") or ""),
+        season=(scheduled or {}).get("season"),
+        week=(scheduled or {}).get("week"),
     )
     vector = np.array([[row["features"][name] for name in bundle["feature_names"]]], dtype=float)
     proba = float(bundle["model"].predict_proba(vector)[0, 1])
@@ -143,4 +185,9 @@ def predict_home_win(
         "prob_home_win": proba,
         "prob_away_win": 1.0 - proba,
         "features": row["features"],
+        "home_qb": row.get("home_qb"),
+        "away_qb": row.get("away_qb"),
+        "home_profile": row.get("home_profile"),
+        "away_profile": row.get("away_profile"),
+        "season_decay": bundle.get("season_decay", features.SEASON_DECAY),
     }

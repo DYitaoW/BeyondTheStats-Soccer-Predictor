@@ -39,6 +39,19 @@ def api_nfl_matchup():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@nfl_bp.get("/api/nfl/team")
+def api_nfl_team():
+    team = (request.args.get("team") or "").strip()
+    if not team:
+        return jsonify({"ok": False, "error": "team is required"}), 400
+    try:
+        return jsonify(_nfl().team_report(team))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @nfl_bp.get("/api/nfl/tables")
 def api_nfl_tables():
     runs_raw = (request.args.get("runs") or "1500").strip()

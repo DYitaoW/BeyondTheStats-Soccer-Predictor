@@ -331,7 +331,7 @@ class DiscordBotCommandTests(unittest.TestCase):
         nfl_group = next(command for command in tree.get_commands() if command.name == "nfl")
         self.assertEqual(
             sorted(child.name for child in nfl_group.commands),
-            ["matchup", "playoffs", "status", "tables", "train"],
+            ["matchup", "playoffs", "status", "tables", "team", "train"],
         )
 
     def test_lastrefresh_is_public_and_formats_eastern_time(self):

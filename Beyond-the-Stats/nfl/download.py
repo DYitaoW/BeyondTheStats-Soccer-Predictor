@@ -15,6 +15,9 @@ TEAM_WEEK_URL = (
 PLAYER_WEEK_URL = (
     "https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_{season}.csv"
 )
+INJURY_URL = (
+    "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_{season}.csv"
+)
 
 _USER_AGENT = "BeyondTheStats-NFL/1.0"
 

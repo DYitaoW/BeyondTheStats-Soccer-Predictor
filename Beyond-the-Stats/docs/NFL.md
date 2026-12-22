@@ -22,15 +22,17 @@ Play-by-play files are not loaded in this first pass. The weekly player file alr
 
 `POST /api/nfl/train` needs `X-Admin-Token`. It checks nflverse for changed files, retrains the NFL model, and does not start the soccer pipeline.
 
-`GET /api/nfl/matchup?team_a=BUF&team_b=MIA` returns each side's win probability, decimal odds, and American odds. If those teams have a game on the current schedule, the scheduled home team is used.
+`GET /api/nfl/matchup?team_a=BUF&team_b=MIA` returns each side's win probability, decimal odds, and American odds. If those teams have a game on the current schedule, the scheduled home team is used. The reply also includes each team's season offense and defense ranks and the listed quarterback, including whether that quarterback is a backup or ruled out.
+
+`GET /api/nfl/team?team=BUF` returns that team's offense and defense rates, season ranks, and quarterback status.
 
 `GET /api/nfl/tables` returns AFC and NFC division tables, conference tables, and simulated `playoff_pct`, `division_pct`, `conference_pct`, and `super_bowl_pct`. Optional filters: `conference=AFC|NFC`, `division=East|North|South|West`, `runs=100..5000`.
 
-Discord: `/nfl status`, `/nfl matchup`, `/nfl tables`, `/nfl playoffs`, and `/nfl train` (ops user only). Prefix form: `!bts nfl matchup BUF MIA`.
+Discord: `/nfl status`, `/nfl matchup`, `/nfl team`, `/nfl tables`, `/nfl playoffs`, and `/nfl train` (ops user only). Prefix form: `!bts nfl matchup BUF MIA`. Restart the bot after updating so the new slash commands register.
 
 ## Model
 
-`python -m nfl train` fits a standardized logistic regression for home win. Features use only earlier games: recent win rate, points for, points against, passing EPA, rushing EPA, and rest. Ties are stored and used in team history, and they are left out of the win/loss training label.
+`python -m nfl train` fits a standardized logistic regression for home win. Features use only earlier games: recent results, season offense and defense EPA, season ranks, takeaways, the listed quarterback's earlier passing EPA, and whether that quarterback is a backup or unavailable. Training weight is 1.0 for the newest season and multiplies by 0.75 for each older season. Ties are stored and used in team history, and they are left out of the win/loss training label. Injury reports from nflverse are stored in `nfl_injuries`.
 
 The model file is `Output/NFL/nfl_model.joblib`. Training is skipped when the stored games have not changed.
 

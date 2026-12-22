@@ -19,7 +19,8 @@ def build_tables(*, runs: int = 1500, seed: int = 2026) -> dict:
             dict(row)
             for row in conn.execute(
                 """
-                SELECT game_id, week, game_type, gameday, home_team, away_team, home_score, away_score
+                SELECT game_id, season, week, game_type, gameday, home_team, away_team, home_score, away_score,
+                       home_rest, away_rest, home_qb_id, away_qb_id, home_qb_name, away_qb_name
                 FROM nfl_games
                 WHERE season = ? AND game_type = 'REG'
                 ORDER BY gameday, game_id
@@ -40,7 +41,7 @@ def build_tables(*, runs: int = 1500, seed: int = 2026) -> dict:
 
     predictor = _Predictor()
     remaining_probs = [
-        (game, predictor.home_win_prob(game["home_team"], game["away_team"]))
+        (game, predictor.home_win_prob(game["home_team"], game["away_team"], game))
         for game in remaining
     ]
     odds = _simulate(records, remaining_probs, predictor, runs=max(1, int(runs)), seed=seed)
@@ -119,18 +120,31 @@ class _Predictor:
         try:
             self._games = store.load_games(conn)
             self._team_weeks = store.load_team_week_index(conn)
+            self._qb_weeks = store.load_qb_week_index(conn)
+            self._injuries = store.load_injury_index(conn)
         finally:
             conn.close()
         self._cache: dict[tuple[str, str], float] = {}
 
-    def home_win_prob(self, home: str, away: str) -> float:
-        key = (home, away)
+    def home_win_prob(self, home: str, away: str, game: dict | None = None) -> float:
+        key = (home, away, str((game or {}).get("game_id") or ""))
         if key not in self._cache:
+            scheduled = game or {}
             row = self._features_for_matchup(
                 self._games,
                 self._team_weeks,
                 home_team=home,
                 away_team=away,
+                home_rest=scheduled.get("home_rest"),
+                away_rest=scheduled.get("away_rest"),
+                qb_weeks=self._qb_weeks,
+                injuries=self._injuries,
+                home_qb_id=str(scheduled.get("home_qb_id") or ""),
+                away_qb_id=str(scheduled.get("away_qb_id") or ""),
+                home_qb_name=str(scheduled.get("home_qb_name") or ""),
+                away_qb_name=str(scheduled.get("away_qb_name") or ""),
+                season=scheduled.get("season"),
+                week=scheduled.get("week"),
             )
             vector = self._np.array(
                 [[row["features"][name] for name in self._bundle["feature_names"]]],

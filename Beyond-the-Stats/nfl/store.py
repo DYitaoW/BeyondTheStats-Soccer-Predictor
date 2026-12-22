@@ -69,6 +69,19 @@ CREATE TABLE IF NOT EXISTS nfl_player_week (
 );
 CREATE INDEX IF NOT EXISTS idx_nfl_player_week_season ON nfl_player_week(season, week);
 CREATE INDEX IF NOT EXISTS idx_nfl_player_week_player ON nfl_player_week(player_id);
+CREATE TABLE IF NOT EXISTS nfl_injuries (
+    season INTEGER NOT NULL,
+    week INTEGER NOT NULL,
+    team TEXT NOT NULL,
+    player_id TEXT NOT NULL,
+    player_name TEXT,
+    position TEXT,
+    report_status TEXT,
+    practice_status TEXT,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (season, week, team, player_id)
+);
+CREATE INDEX IF NOT EXISTS idx_nfl_injuries_week ON nfl_injuries(season, week, team);
 """
 
 
@@ -267,9 +280,48 @@ def upsert_player_weeks(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
     return len(payload)
 
 
+def upsert_injuries(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
+    payload = []
+    for row in rows:
+        player_id = str(row.get("gsis_id") or row.get("player_id") or "").strip()
+        team = str(row.get("team") or "").strip()
+        season = _int_or_none(row.get("season"))
+        week = _int_or_none(row.get("week"))
+        if not player_id or not team or season is None or week is None:
+            continue
+        payload.append(
+            (
+                season,
+                week,
+                team,
+                player_id,
+                str(row.get("full_name") or ""),
+                str(row.get("position") or ""),
+                str(row.get("report_status") or ""),
+                str(row.get("practice_status") or ""),
+                json.dumps(row, default=str),
+            )
+        )
+    conn.executemany(
+        """
+        INSERT INTO nfl_injuries(
+            season, week, team, player_id, player_name, position, report_status, practice_status, payload_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(season, week, team, player_id) DO UPDATE SET
+            player_name = excluded.player_name,
+            position = excluded.position,
+            report_status = excluded.report_status,
+            practice_status = excluded.practice_status,
+            payload_json = excluded.payload_json
+        """,
+        payload,
+    )
+    return len(payload)
+
+
 def table_counts(conn: sqlite3.Connection) -> dict:
     counts = {}
-    for table in ("nfl_games", "nfl_team_week", "nfl_player_week", "nfl_sources"):
+    for table in ("nfl_games", "nfl_team_week", "nfl_player_week", "nfl_injuries", "nfl_sources"):
         counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
     return counts
 
@@ -289,4 +341,42 @@ def load_team_week_index(conn: sqlite3.Connection) -> dict[tuple[str, str], dict
         except json.JSONDecodeError:
             payload = {}
         index[(row["game_id"], row["team"])] = payload
+    return index
+
+
+def load_qb_week_index(conn: sqlite3.Connection) -> dict[tuple[str, str], list[dict]]:
+    """QB box scores keyed by (game_id, team)."""
+    index: dict[tuple[str, str], list[dict]] = {}
+    rows = conn.execute(
+        """
+        SELECT player_id, game_id, season, week, team, player_name, payload_json
+        FROM nfl_player_week
+        WHERE position = 'QB'
+        """
+    )
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except json.JSONDecodeError:
+            payload = {}
+        index.setdefault((row["game_id"], row["team"]), []).append(
+            {
+                "player_id": row["player_id"],
+                "player_name": row["player_name"],
+                "season": row["season"],
+                "week": row["week"],
+                "attempts": payload.get("attempts"),
+                "passing_epa": payload.get("passing_epa"),
+                "passing_yards": payload.get("passing_yards"),
+            }
+        )
+    return index
+
+
+def load_injury_index(conn: sqlite3.Connection) -> dict[tuple[int, int, str, str], str]:
+    index = {}
+    for row in conn.execute(
+        "SELECT season, week, team, player_id, report_status FROM nfl_injuries"
+    ):
+        index[(int(row["season"]), int(row["week"]), row["team"], row["player_id"])] = str(row["report_status"] or "")
     return index

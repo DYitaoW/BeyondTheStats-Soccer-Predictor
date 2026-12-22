@@ -94,7 +94,8 @@ cd Beyond-the-Stats
 | `/bts pipeline` or `!bts pipeline` | Last pipeline step results |
 | `/bts logs` or `!bts logs` | Recent pipeline log lines, plus the latest fixture-watcher error excerpt when a watcher log exists |
 | `/nfl status` or `!bts nfl status` | NFL store counts and model holdout accuracy |
-| `/nfl matchup` or `!bts nfl matchup BUF MIA` | Head-to-head win odds |
+| `/nfl matchup` or `!bts nfl matchup BUF MIA` | Head-to-head win odds, quarterbacks, and offense/defense ranks |
+| `/nfl team` or `!bts nfl team BUF` | Team offense, defense, season rank, and quarterback |
 | `/nfl tables` or `!bts nfl tables AFC East` | Division and conference records with playoff odds |
 | `/nfl playoffs` or `!bts nfl playoffs` | Playoff, conference, and Super Bowl odds |
 | `/nfl train` or `!bts nfl train` | Refresh changed NFL files and retrain. Ops user only. |

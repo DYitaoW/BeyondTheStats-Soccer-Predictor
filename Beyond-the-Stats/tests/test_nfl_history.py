@@ -95,6 +95,7 @@ class NflHistoryTests(unittest.TestCase):
         )
         self.assertEqual(first["counts"]["nfl_games"], 4)
         self.assertEqual(first["counts"]["nfl_player_week"], 2)
+        self.assertEqual(first["counts"]["nfl_injuries"], 1)
         first_calls = calls["n"]
         self.assertGreater(first_calls, 0)
 
@@ -105,7 +106,10 @@ class NflHistoryTests(unittest.TestCase):
             head=head,
         )
         self.assertEqual(calls["n"], first_calls)
-        self.assertEqual(sorted(second["skipped"]), ["player_week_2024", "schedules", "team_week_2024"])
+        self.assertEqual(
+            sorted(second["skipped"]),
+            ["injuries_2024", "player_week_2024", "schedules", "team_week_2024"],
+        )
 
         self._seed_sources(include_future_score=True)
 
@@ -185,6 +189,79 @@ class NflHistoryTests(unittest.TestCase):
         self.assertLess(rows[0]["features"]["win_rate_diff"], 0)
         self.assertEqual(rows[0]["label"], 1)
 
+    def test_older_seasons_receive_less_training_weight(self):
+        from nfl.features import season_weight
+
+        self.assertEqual(season_weight(2026, 2026), 1.0)
+        self.assertLess(season_weight(2025, 2026), season_weight(2026, 2026))
+        self.assertLess(season_weight(2024, 2026), season_weight(2025, 2026))
+
+    def test_backup_quarterback_changes_pregame_features(self):
+        games = [
+            {
+                "game_id": "g1",
+                "season": 2025,
+                "week": 1,
+                "home_team": "BUF",
+                "away_team": "MIA",
+                "home_score": 24,
+                "away_score": 17,
+                "home_rest": 7,
+                "away_rest": 7,
+                "home_qb_id": "qb-allen",
+                "away_qb_id": "qb-tua",
+                "home_qb_name": "Josh Allen",
+                "away_qb_name": "Tua Tagovailoa",
+            },
+            {
+                "game_id": "g1b",
+                "season": 2025,
+                "week": 1,
+                "home_team": "NYJ",
+                "away_team": "KC",
+                "home_score": 13,
+                "away_score": 20,
+                "home_rest": 7,
+                "away_rest": 7,
+                "home_qb_id": "qb-rodgers",
+                "away_qb_id": "qb-mahomes",
+                "home_qb_name": "Aaron Rodgers",
+                "away_qb_name": "Patrick Mahomes",
+            },
+            {
+                "game_id": "g2",
+                "season": 2025,
+                "week": 2,
+                "home_team": "BUF",
+                "away_team": "NYJ",
+                "home_score": 20,
+                "away_score": 10,
+                "home_rest": 7,
+                "away_rest": 7,
+                "home_qb_id": "qb-backup",
+                "away_qb_id": "qb-rodgers",
+                "home_qb_name": "Backup QB",
+                "away_qb_name": "Aaron Rodgers",
+            },
+        ]
+        team_weeks = {
+            ("g1", "BUF"): {"passing_epa": 4, "rushing_epa": 1, "def_interceptions": 1, "fumble_recovery_opp": 0},
+            ("g1", "MIA"): {"passing_epa": -2, "rushing_epa": 0, "def_interceptions": 0, "fumble_recovery_opp": 1},
+            ("g1b", "NYJ"): {"passing_epa": -1, "rushing_epa": 0, "def_interceptions": 0, "fumble_recovery_opp": 0},
+            ("g1b", "KC"): {"passing_epa": 3, "rushing_epa": 1, "def_interceptions": 1, "fumble_recovery_opp": 0},
+        }
+        qb_weeks = {
+            ("g1", "BUF"): [{"player_id": "qb-allen", "player_name": "Josh Allen", "attempts": 30, "passing_epa": 5}],
+            ("g1", "MIA"): [{"player_id": "qb-tua", "player_name": "Tua", "attempts": 28, "passing_epa": -1}],
+            ("g1b", "NYJ"): [{"player_id": "qb-rodgers", "player_name": "Aaron Rodgers", "attempts": 32, "passing_epa": 1}],
+            ("g1b", "KC"): [{"player_id": "qb-mahomes", "player_name": "Patrick Mahomes", "attempts": 35, "passing_epa": 4}],
+        }
+        rows = features.build_training_rows(games, team_weeks, qb_weeks, {})
+        self.assertEqual(len(rows), 1)
+        # BUF is starting a backup, NYJ is starting its usual quarterback.
+        self.assertLess(rows[0]["features"]["backup_qb_diff"], 0)
+        self.assertIn("off_rank_diff", rows[0]["features"])
+
     def test_simple_model_trains_from_stored_games(self):
         conn = store.connect(self.db)
         try:
@@ -249,6 +326,8 @@ class NflHistoryTests(unittest.TestCase):
             return "team_week_2024.csv"
         if "stats_player_week_2024" in url:
             return "player_week_2024.csv"
+        if "injuries_2024" in url:
+            return "injuries_2024.csv"
         raise AssertionError(url)
 
     def _seed_sources(self, *, include_future_score: bool) -> None:
@@ -354,6 +433,21 @@ class NflHistoryTests(unittest.TestCase):
                     "passing_epa": "-3.0",
                     "rushing_epa": "-0.4",
                 },
+            ],
+        )
+        _write_csv(
+            self.sources / "injuries_2024.csv",
+            [
+                {
+                    "season": "2024",
+                    "week": "2",
+                    "team": "BUF",
+                    "gsis_id": "00-0034857",
+                    "full_name": "Josh Allen",
+                    "position": "QB",
+                    "report_status": "Questionable",
+                    "practice_status": "Limited Participation in Practice",
+                }
             ],
         )
         _write_csv(
