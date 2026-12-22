@@ -17,7 +17,7 @@ backend after changing them.
 DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
 ```
 
-4. Restart the backend (`python startbts` on the Mac Mini).
+4. Restart with `python startbts` on the Mac Mini. That also starts the webhook health watcher.
 5. Send a test post:
 
 ```bash
@@ -49,18 +49,20 @@ DISCORD_CHANNEL_ID=...
 BTS_API_BASE=http://127.0.0.1:8000
 ```
 
-8. Install deps if needed (`discord.py` is in `requirements.txt`) and start the bot:
+8. Install deps if needed (`discord.py` is in `requirements.txt`).
+9. Restart with `python startbts`. That reloads the backend **and** starts
+   the Discord bot in the background when `.env` has a bot token. A
+   webhook-only setup starts `--poll-only` instead.
+
+`python startbts stop` stops the backend and the bot. `python startbts status`
+shows whether the bot process is running. Logs go to
+`Output/Logs/discord_ops_bot.log`.
+
+You can still run the bot by hand:
 
 ```bash
 cd Beyond-the-Stats
 ./.venv2/bin/python scripts/discord_ops_bot.py
-```
-
-Keep that process running beside the backend (a second launchd / systemd
-unit with `KeepAlive` / `Restart=always` works well). Webhook-only setups
-can run the health watcher without Gateway commands:
-
-```bash
 ./.venv2/bin/python scripts/discord_ops_bot.py --poll-only
 ```
 
