@@ -26,7 +26,7 @@ Play-by-play files are not loaded in this first pass. The weekly player file alr
 
 `GET /api/nfl/matchup?team_a=BUF&team_b=MIA` returns each side's win probability, decimal odds, and American odds. If those teams have a game on the current schedule, the scheduled home team is used. The reply also includes each team's season offense and defense ranks and the listed quarterback, including whether that quarterback is a backup or ruled out.
 
-`GET /api/nfl/team?team=BUF` returns that team's offense and defense rates, season ranks, and quarterback status.
+`GET /api/nfl/team?team=BUF` and `GET /api/nfl/team/BUF` return the NFL team page: standing, division table, offense and defense ranks, quarterback, leading passer/rusher/receiver, recent games, upcoming games, next-game odds, and playoff odds. `/api/team/Bills`, `/api/team/Bills/overview`, and `/api/team-overview?team=BUF` return that same NFL page instead of an empty soccer team payload.
 
 `GET /api/nfl/standings` and `GET /api/nfl/tables/real` return the live real tables, each team's season profile and quarterback, that team's leading passer, rusher, and receiver, and league leaders in passing, rushing, and receiving yards.
 

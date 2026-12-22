@@ -865,6 +865,26 @@ def _load_team_upcoming_games(team_name: str, mode: str = "global") -> list[dict
     return []
 
 
+def _nfl_team_page_if_nfl(team_input: str):
+    """Return an NFL team page when the requested club is an NFL team."""
+    try:
+        from nfl.service import nfl_team_abbr, team_page
+    except Exception:
+        return None
+    abbr = nfl_team_abbr(team_input)
+    mode = (request.args.get("mode") or request.args.get("sport") or "").strip().lower()
+    competition = (request.args.get("competition") or "").strip().lower()
+    wants_nfl = mode == "nfl" or competition == "nfl"
+    if not abbr:
+        if wants_nfl:
+            return {"ok": False, "sport": "nfl", "error": f"Unknown NFL team: {team_input}"}
+        return None
+    try:
+        return team_page(abbr)
+    except Exception as exc:
+        return {"ok": False, "sport": "nfl", "team": abbr, "error": str(exc)}
+
+
 def _resolve_team_api_payload(team_input: str, mode: str):
     """Build the single-team API payload used by ``/api/team``."""
     mode = (mode or "global").strip().lower()
@@ -1102,6 +1122,9 @@ def api_team():
     mode = request.args.get("mode", "global").strip().lower()
     if not team_input:
         return jsonify({"ok": False, "error": "Missing team"}), 400
+    nfl_payload = _nfl_team_page_if_nfl(team_input)
+    if nfl_payload is not None:
+        return jsonify(nfl_payload)
     if request.args.get("overview", "").strip().lower() in ("1", "true"):
         from team_overview import build_team_overview
         return jsonify(build_team_overview(team_input))
@@ -1117,13 +1140,22 @@ def api_team_by_path(team_name):
         return jsonify({"ok": False, "error": "Missing team"}), 400
     if team_input.endswith("/next-game"):
         actual_team = team_input[:-10].strip()
+        nfl_payload = _nfl_team_page_if_nfl(actual_team)
+        if nfl_payload is not None:
+            return jsonify({"ok": True, "sport": "nfl", "team": nfl_payload.get("team"), "next_game": nfl_payload.get("next_game")})
         if request.args.get("refresh", "").strip().lower() in ("1", "true"):
             _invalidate_team_next_game_index()
         return jsonify(_get_team_next_game_payload(actual_team))
     if team_input.endswith("/overview"):
         actual_team = team_input[:-9].strip()
+        nfl_payload = _nfl_team_page_if_nfl(actual_team)
+        if nfl_payload is not None:
+            return jsonify(nfl_payload)
         from team_overview import build_team_overview
         return jsonify(build_team_overview(actual_team))
+    nfl_payload = _nfl_team_page_if_nfl(team_input)
+    if nfl_payload is not None:
+        return jsonify(nfl_payload)
     if request.args.get("overview", "").strip().lower() in ("1", "true"):
         from team_overview import build_team_overview
         return jsonify(build_team_overview(team_input))
@@ -1138,6 +1170,9 @@ def api_team_overview_query():
     team_input = (request.args.get("team") or request.args.get("name") or "").strip()
     if not team_input:
         return jsonify({"ok": False, "error": "Missing team"}), 400
+    nfl_payload = _nfl_team_page_if_nfl(team_input)
+    if nfl_payload is not None:
+        return jsonify(nfl_payload)
     from team_overview import build_team_overview
     return jsonify(build_team_overview(team_input))
 

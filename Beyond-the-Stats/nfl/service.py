@@ -132,7 +132,114 @@ def team_report(team: str) -> dict:
         game=game,
         side=side,
     )
-    return {"ok": True, "season": season, **snapshot}
+    return team_page(team)
+
+
+def nfl_team_abbr(team: str) -> str | None:
+    """Return the NFL abbreviation when the name is an NFL club."""
+    try:
+        return resolve_team(team)
+    except ValueError:
+        return None
+
+
+def team_page(team: str) -> dict:
+    """Display payload for an NFL team page: standing, stats, players, games, and odds."""
+    from nfl.season import build_real_tables
+    from nfl.teams import team_info
+
+    abbr = resolve_team(team)
+    info = team_info(abbr)
+    season = ingest.current_nfl_season()
+    summary = team_summaries(season).get(abbr) or {}
+    standing = {}
+    division_table = []
+    real = build_real_tables()
+    for row in real.get("overall") or []:
+        if row.get("team") == abbr:
+            standing = row
+            break
+    conference = ((real.get("conferences") or {}).get(info["conference"]) or {})
+    division_table = ((conference.get("divisions") or {}).get(info["division"]) or [])
+    recent, upcoming = _team_schedule(abbr, season)
+    next_game = upcoming[0] if upcoming else None
+    if next_game and next_game.get("opponent"):
+        try:
+            next_game = dict(next_game)
+            next_game["matchup"] = matchup_odds(abbr, next_game["opponent"])
+        except Exception:
+            pass
+    odds = None
+    try:
+        tables = season_tables(runs=None)
+        odds = next((row for row in tables.get("playoff_odds") or [] if row.get("team") == abbr), None)
+    except Exception:
+        odds = None
+    return {
+        "ok": True,
+        "sport": "nfl",
+        "season": season,
+        "team": abbr,
+        "name": info["name"],
+        "conference": info["conference"],
+        "division": info["division"],
+        "standing": standing,
+        "division_table": division_table,
+        "profile": summary.get("profile") or {},
+        "qb": summary.get("qb") or {},
+        "players": summary.get("players") or {},
+        "recent_games": recent,
+        "upcoming_games": upcoming,
+        "next_game": next_game,
+        "odds": odds,
+    }
+
+
+def _team_schedule(team: str, season: int) -> tuple[list[dict], list[dict]]:
+    conn = store.connect()
+    try:
+        rows = conn.execute(
+            """
+            SELECT game_id, season, week, gameday, home_team, away_team, home_score, away_score,
+                   home_qb_name, away_qb_name
+            FROM nfl_games
+            WHERE season = ? AND game_type = 'REG' AND (home_team = ? OR away_team = ?)
+            ORDER BY gameday, week, game_id
+            """,
+            (int(season), team, team),
+        ).fetchall()
+    finally:
+        conn.close()
+    recent = []
+    upcoming = []
+    for row in rows:
+        game = dict(row)
+        home = game["home_team"] == team
+        opponent = game["away_team"] if home else game["home_team"]
+        scored = game["home_score"] is not None and game["away_score"] is not None
+        item = {
+            "game_id": game["game_id"],
+            "week": game["week"],
+            "gameday": game["gameday"],
+            "opponent": opponent,
+            "home": home,
+            "home_team": game["home_team"],
+            "away_team": game["away_team"],
+            "team_score": game["home_score"] if home else game["away_score"],
+            "opponent_score": game["away_score"] if home else game["home_score"],
+            "qb": game["home_qb_name"] if home else game["away_qb_name"],
+        }
+        if scored:
+            if item["team_score"] > item["opponent_score"]:
+                item["result"] = "W"
+            elif item["team_score"] < item["opponent_score"]:
+                item["result"] = "L"
+            else:
+                item["result"] = "T"
+            recent.append(item)
+        else:
+            upcoming.append(item)
+    return recent[-8:], upcoming
 
 
 def features_for_team(games, team_weeks, qb_weeks, injuries, *, team, opponent, game, side) -> dict:
