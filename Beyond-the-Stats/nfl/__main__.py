@@ -24,9 +24,13 @@ def main(argv: list[str] | None = None) -> int:
     ingest_p.add_argument("--start-season", type=int, default=ingest.FIRST_SEASON)
     ingest_p.add_argument("--end-season", type=int, default=None)
 
-    train_p = sub.add_parser("train", help="Train the simple home-win model from the NFL store")
-    train_p.add_argument("--force", action="store_true")
+    train_p = sub.add_parser("train", help="Refresh changed NFL files and train the home-win model")
+    train_p.add_argument("--force", action="store_true", default=True)
+    train_p.add_argument("--no-refresh", action="store_true")
     train_p.add_argument("--holdout-season", type=int, default=None)
+
+    tables_p = sub.add_parser("tables", help="Print conference, division, and playoff odds")
+    tables_p.add_argument("--runs", type=int, default=1500)
 
     sub.add_parser("status", help="Show NFL store counts")
 
@@ -45,8 +49,18 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, indent=2, default=str))
         return 0
     if args.command == "train":
-        result = model.train_model(force=args.force, holdout_season=args.holdout_season)
+        from nfl.service import train_on_demand
+
+        if args.holdout_season is not None:
+            result = model.train_model(force=True, holdout_season=args.holdout_season)
+        else:
+            result = train_on_demand(force=True, refresh=not args.no_refresh)
         print(json.dumps(result, indent=2, default=str))
+        return 0
+    if args.command == "tables":
+        from nfl.service import season_tables
+
+        print(json.dumps(season_tables(runs=args.runs), indent=2))
         return 0
     if args.command == "status":
         conn = store.connect(nfl_store_file())

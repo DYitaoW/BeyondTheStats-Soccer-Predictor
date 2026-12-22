@@ -93,6 +93,11 @@ cd Beyond-the-Stats
 | `/bts retrain` or `!bts retrain` | `POST /api/retrain` |
 | `/bts pipeline` or `!bts pipeline` | Last pipeline step results |
 | `/bts logs` or `!bts logs` | Recent pipeline log lines, plus the latest fixture-watcher error excerpt when a watcher log exists |
+| `/nfl status` or `!bts nfl status` | NFL store counts and model holdout accuracy |
+| `/nfl matchup` or `!bts nfl matchup BUF MIA` | Head-to-head win odds |
+| `/nfl tables` or `!bts nfl tables AFC East` | Division and conference records with playoff odds |
+| `/nfl playoffs` or `!bts nfl playoffs` | Playoff, conference, and Super Bowl odds |
+| `/nfl train` or `!bts nfl train` | Refresh changed NFL files and retrain. Ops user only. |
 
 The prefix is `DISCORD_COMMAND_PREFIX` (default `!bts`). Public commands are
 accepted in `DISCORD_CHANNEL_ID`, and in a DM from `DISCORD_OPS_USER_ID`.

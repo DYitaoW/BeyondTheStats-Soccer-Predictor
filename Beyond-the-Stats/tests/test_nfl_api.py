@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""NFL matchup odds, season tables, and on-demand training routes."""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+for path in (ROOT, ROOT / "Website"):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+from starlette.testclient import TestClient  # noqa: E402
+
+import config  # noqa: E402
+from app import app  # noqa: E402
+from nfl import model, store  # noqa: E402
+from nfl.odds import odds_from_probability  # noqa: E402
+from nfl.teams import TEAMS, resolve_team  # noqa: E402
+
+TOKEN = "nfl-test-admin-token"
+
+
+class NflApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.db = cls.root / "nfl_store.db"
+        cls._env = {
+            "BTS_NFL_OUTPUT_DIR": str(cls.root),
+            "BTS_NFL_STORE_PATH": str(cls.db),
+        }
+        cls._old = {key: os.environ.get(key) for key in cls._env}
+        os.environ.update(cls._env)
+        cls._seed_store()
+        model.train_model(db_path=cls.db, model_path=cls.root / "nfl_model.joblib", holdout_season=2025, force=True)
+        cls.client = TestClient(app)
+        cls.token_patch = mock.patch.object(config, "MUTATION_API_TOKEN", TOKEN)
+        cls.token_patch.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.token_patch.stop()
+        for key, value in cls._old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        cls.tmp.cleanup()
+
+    @classmethod
+    def _seed_store(cls):
+        conn = store.connect(cls.db)
+        teams = list(TEAMS)
+        games = []
+        team_rows = []
+        for index in range(80):
+            home = teams[index % len(teams)]
+            away = teams[(index + 3) % len(teams)]
+            season = 2024 if index < 50 else 2025
+            home_score = 27 if index % 2 == 0 else 17
+            away_score = 17 if index % 2 == 0 else 24
+            game_id = f"{season}_{index:02d}_{away}_{home}"
+            games.append(
+                {
+                    "game_id": game_id,
+                    "season": season,
+                    "week": index + 1,
+                    "game_type": "REG",
+                    "gameday": f"{season}-10-01",
+                    "home_team": home,
+                    "away_team": away,
+                    "home_score": home_score,
+                    "away_score": away_score,
+                    "home_rest": 7,
+                    "away_rest": 7,
+                }
+            )
+            for team, opponent, epa in ((home, away, 1.5), (away, home, -1.0)):
+                team_rows.append(
+                    {
+                        "game_id": game_id,
+                        "team": team,
+                        "season": season,
+                        "week": index + 1,
+                        "season_type": "REG",
+                        "opponent_team": opponent,
+                        "passing_epa": epa,
+                        "rushing_epa": epa / 2,
+                    }
+                )
+        # Current season results plus one unplayed game for the table builder.
+        current = ingest_season()
+        for index, home in enumerate(teams):
+            away = teams[(index + 1) % len(teams)]
+            game_id = f"{current}_01_{away}_{home}"
+            games.append(
+                {
+                    "game_id": game_id,
+                    "season": current,
+                    "week": 1,
+                    "game_type": "REG",
+                    "gameday": f"{current}-09-07",
+                    "home_team": home,
+                    "away_team": away,
+                    "home_score": 21,
+                    "away_score": 14,
+                    "home_rest": 7,
+                    "away_rest": 7,
+                }
+            )
+        games.append(
+            {
+                "game_id": f"{current}_02_BUF_MIA",
+                "season": current,
+                "week": 2,
+                "game_type": "REG",
+                "gameday": f"{current}-09-14",
+                "home_team": "MIA",
+                "away_team": "BUF",
+                "home_score": "",
+                "away_score": "",
+                "home_rest": 7,
+                "away_rest": 7,
+            }
+        )
+        store.upsert_games(conn, games)
+        store.upsert_team_weeks(conn, team_rows)
+        conn.commit()
+        conn.close()
+
+    def test_team_aliases_and_odds(self):
+        self.assertEqual(resolve_team("Bills"), "BUF")
+        self.assertEqual(resolve_team("49ers"), "SF")
+        favorite = odds_from_probability(0.8)
+        self.assertEqual(favorite["american"], -400)
+        self.assertAlmostEqual(favorite["decimal"], 1.25, places=3)
+
+    def test_matchup_uses_scheduled_home_team(self):
+        response = self.client.get("/api/nfl/matchup", params={"team_a": "Bills", "team_b": "Dolphins"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["home_team"], "MIA")
+        self.assertEqual(payload["away_team"], "BUF")
+        self.assertAlmostEqual(payload["home"]["probability"] + payload["away"]["probability"], 1.0, places=3)
+        self.assertIn("american", payload["home"])
+
+    def test_tables_include_divisions_and_playoff_odds(self):
+        response = self.client.get("/api/nfl/tables", params={"runs": "100", "conference": "AFC", "division": "East"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        east = payload["conferences"]["AFC"]["divisions"]["East"]
+        self.assertEqual({row["team"] for row in east}, {"BUF", "MIA", "NE", "NYJ"})
+        self.assertTrue(all("playoff_pct" in row and "super_bowl_pct" in row for row in east))
+        self.assertTrue(payload["playoff_picture"])
+
+    def test_train_requires_admin_token(self):
+        denied = self.client.post("/api/nfl/train")
+        self.assertEqual(denied.status_code, 401)
+        with mock.patch("nfl.service.train_on_demand", return_value={"ok": True, "train": {"action": "trained"}}):
+            allowed = self.client.post("/api/nfl/train", headers={"X-Admin-Token": TOKEN})
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+        self.assertTrue(allowed.json()["ok"])
+
+
+def ingest_season() -> int:
+    from nfl.ingest import current_nfl_season
+
+    return current_nfl_season()
+
+
+if __name__ == "__main__":
+    unittest.main()
