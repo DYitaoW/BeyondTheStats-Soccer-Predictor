@@ -164,6 +164,7 @@ class DiscordBotCommandTests(unittest.TestCase):
             self.assertIn("!bts status", help_text or "")
             unknown = discord_ops_bot.handle_command("!bts nope", "http://127.0.0.1:8000")
             self.assertIn("Unknown command", unknown or "")
+            self.assertIn("!bts restart", help_text or "")
 
     def test_channel_allowlist(self):
         env = {"DISCORD_CHANNEL_ID": "111", "DISCORD_OPS_USER_ID": "222"}
@@ -172,6 +173,50 @@ class DiscordBotCommandTests(unittest.TestCase):
             self.assertFalse(discord_ops_bot._message_allowed("333", "999", False))
             self.assertTrue(discord_ops_bot._message_allowed("dm", "222", True))
             self.assertFalse(discord_ops_bot._message_allowed("dm", "999", True))
+
+    def test_admin_commands_require_ops_user(self):
+        env = {"DISCORD_COMMAND_PREFIX": "!bts", "DISCORD_OPS_USER_ID": "222"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            denied = discord_ops_bot.handle_command("!bts restart", "http://127.0.0.1:8000", author_id="999")
+            self.assertIn("limited to the configured Discord ops user", denied or "")
+            allowed = discord_ops_bot.handle_command("!bts restart", "http://127.0.0.1:8000", author_id="222")
+            self.assertIn("Restarting the backend", allowed or "")
+
+    def test_admin_commands_need_ops_user_configured(self):
+        with mock.patch.dict(os.environ, {"DISCORD_COMMAND_PREFIX": "!bts"}, clear=False):
+            os.environ.pop("DISCORD_OPS_USER_ID", None)
+            reply = discord_ops_bot.handle_command("!bts refresh", "http://127.0.0.1:8000", author_id="222")
+            self.assertIn("DISCORD_OPS_USER_ID", reply or "")
+
+    def test_refresh_posts_admin_route(self):
+        env = {"DISCORD_COMMAND_PREFIX": "!bts", "DISCORD_OPS_USER_ID": "222"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch.object(
+                discord_ops_bot,
+                "post_backend_admin",
+                return_value=(200, {"ok": True, "queued": True}),
+            ) as post:
+                reply = discord_ops_bot.handle_command("!bts refresh", "http://127.0.0.1:8000", author_id="222")
+        post.assert_called_once_with("http://127.0.0.1:8000", "/api/refresh")
+        self.assertIn("Refresh accepted", reply or "")
+
+    def test_pipeline_formats_failed_steps(self):
+        env = {"DISCORD_COMMAND_PREFIX": "!bts", "DISCORD_OPS_USER_ID": "222"}
+        snapshot = {
+            "ok": True,
+            "health": {"status": "healthy"},
+            "last_refresh_utc": "2026-12-22T07:00:00+00:00",
+            "pipeline": {
+                "backend": {"trigger": "scheduled", "ok": False, "return_code": 1},
+                "failed_steps": ["cups_refresh"],
+                "pipeline": {"steps": {"cups_refresh": False, "mls": True}},
+            },
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch.object(discord_ops_bot, "fetch_backend_snapshot", return_value=snapshot):
+                reply = discord_ops_bot.handle_command("!bts pipeline", "http://127.0.0.1:8000", author_id="222")
+        self.assertIn("cups_refresh", reply or "")
+        self.assertIn("1/2", reply or "")
 
 
 class BackendNotifyHookTests(unittest.TestCase):
