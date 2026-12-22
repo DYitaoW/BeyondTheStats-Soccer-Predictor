@@ -144,10 +144,12 @@ def _batch_load_all_games() -> dict[str, list[dict]]:
         except Exception:
             history = []
     for g in history:
-        comp = g.get("competition", "")
+        comp = canonical_standings_competition(g.get("competition", ""))
         if not comp or g.get("status") != "post":
             continue
-        _append_game(by_comp[comp], seen_by_comp[comp], g)
+        entry = dict(g)
+        entry["competition"] = comp
+        _append_game(by_comp[comp], seen_by_comp[comp], entry)
 
     # ── 2. Live poller in-memory scores ──────────────────────────
     try:
@@ -159,8 +161,9 @@ def _batch_load_all_games() -> dict[str, list[dict]]:
                     if g.get("status") != "post":
                         continue
                     entry = dict(g)
-                    comp = entry.get("competition", "")
+                    comp = canonical_standings_competition(entry.get("competition", ""))
                     if comp:
+                        entry["competition"] = comp
                         _append_game(by_comp[comp], seen_by_comp[comp], entry)
     except Exception:
         pass
@@ -180,7 +183,7 @@ def _batch_load_all_games() -> dict[str, list[dict]]:
             past = []
     if isinstance(past, list):
         for g in past:
-            comp = str(g.get("competition", "")).strip()
+            comp = canonical_standings_competition(str(g.get("competition", "")).strip())
             if not comp:
                 continue
             try:
@@ -227,7 +230,8 @@ def _batch_load_all_games() -> dict[str, list[dict]]:
         for comp_name, group in frame.groupby(
             frame["competition"].astype(str).str.strip()
         ):
-            if not comp_name:
+            comp_bucket = canonical_standings_competition(comp_name)
+            if not comp_bucket:
                 continue
             for row in group.to_dict(orient="records"):
                 actual = str(row.get("actual_result", "")).strip().upper()
@@ -238,8 +242,8 @@ def _batch_load_all_games() -> dict[str, list[dict]]:
                     aws = int(float(row.get("actual_away_goals")))
                 except (TypeError, ValueError):
                     continue
-                _append_game(by_comp[comp_name], seen_by_comp[comp_name], {
-                    "competition": comp_name,
+                _append_game(by_comp[comp_bucket], seen_by_comp[comp_bucket], {
+                    "competition": comp_bucket,
                     "home_team": str(row.get("home_team", "")).strip(),
                     "away_team": str(row.get("away_team", "")).strip(),
                     "home_score": hs,
@@ -361,6 +365,15 @@ def _batch_load_all_games() -> dict[str, list[dict]]:
             by_comp["United States/MLS"]
         )
 
+    merged_by_canon: dict[str, list[dict]] = defaultdict(list)
+    for comp, games in by_comp.items():
+        canon = canonical_standings_competition(comp) or comp
+        merged_by_canon[canon].extend(games or [])
+
+    by_comp = {
+        canon: _collapse_games_by_match_id(games)
+        for canon, games in merged_by_canon.items()
+    }
     return dict(by_comp)
 
 
@@ -457,6 +470,21 @@ def _batch_mls_or_liga_mx(
             "match_date": match_date,
             "source": f"season_csv:{os.path.basename(path)}",
         })
+
+
+def canonical_standings_competition(comp_name: str) -> str:
+    """Single competition key for standings buckets and strict game filters."""
+    text = str(comp_name or "").strip()
+    if not text:
+        return ""
+    try:
+        from shared import competition_ids
+
+        text = competition_ids.canonical_competition_id(text)
+    except Exception:
+        pass
+    base, _view = resolve_competition_query(text)
+    return base or text
 
 
 def resolve_competition_query(comp_name: str) -> tuple[str, str | None]:
@@ -807,6 +835,28 @@ def make_match_sync_key(
     return f"{date_str}|{h_slug}|{a_slug}"
 
 
+def _game_et_calendar_date_for_key(game: dict) -> str:
+    """ET calendar YYYY-MM-DD for dedupe keys (aligns CSV, SQLite, ESPN rows)."""
+    from zoneinfo import ZoneInfo
+
+    comp = str(game.get("competition", "")).strip()
+    for field in ("match_date", "match_datetime_et", "kickoff_utc", "match_datetime_utc"):
+        val = game.get(field)
+        if val is None or str(val).strip() == "":
+            continue
+        text = str(val).strip()
+        if len(text) == 10 and text.count("-") == 2:
+            return text
+        try:
+            dt = pd.to_datetime(text, utc=True, errors="coerce")
+            if pd.notna(dt):
+                return dt.tz_convert(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+        except Exception:
+            if len(text) >= 10 and text[4] == "-":
+                return text[:10]
+    return str(game.get("match_date", "")).strip()[:10]
+
+
 def _game_match_key(game: dict) -> tuple:
     """Identity for completed-game dedupe.
 
@@ -820,10 +870,68 @@ def _game_match_key(game: dict) -> tuple:
     away = canonical_team_name(game.get("away_team"), comp) or str(game.get("away_team") or "")
     return (
         comp.lower(),
-        str(game.get("match_date", "")).strip()[:10],
+        _game_et_calendar_date_for_key(game),
         home.strip().lower(),
         away.strip().lower(),
     )
+
+
+def _pick_preferred_game_row(primary: dict, secondary: dict) -> dict:
+    """Merge two rows for the same ESPN ``match_id`` (prefer authoritative source)."""
+    source_rank = {
+        "past_games": 5,
+        "live": 4,
+        "sqlite": 4,
+        "season_csv": 3,
+        "national_csv": 3,
+        "csv": 1,
+    }
+
+    def _rank(row: dict) -> int:
+        src = str(row.get("source") or "").strip().lower()
+        base = src.split(":")[0]
+        return source_rank.get(base, 2)
+
+    pick = primary if _rank(primary) >= _rank(secondary) else secondary
+    other = secondary if pick is primary else primary
+    merged = dict(pick)
+    et_date = _game_et_calendar_date_for_key(merged) or _game_et_calendar_date_for_key(other)
+    if et_date:
+        merged["match_date"] = et_date
+    for field in ("match_datetime_utc", "match_datetime_et", "kickoff_utc", "round", "stage"):
+        if not str(merged.get(field) or "").strip():
+            val = other.get(field)
+            if val:
+                merged[field] = val
+    mid = str(merged.get("match_id") or other.get("match_id") or "").strip()
+    if mid:
+        merged["match_id"] = mid
+    return merged
+
+
+def _collapse_games_by_match_id(games: list[dict]) -> list[dict]:
+    """One finished fixture per ``match_id`` and per canonical ET date tuple."""
+    if not games:
+        return games
+    by_id: dict[str, dict] = {}
+    without_id: list[dict] = []
+    for game in games:
+        mid = str(game.get("match_id") or "").strip()
+        if not mid or mid.lower() in {"nan", "none"}:
+            without_id.append(game)
+            continue
+        prev = by_id.get(mid)
+        by_id[mid] = _pick_preferred_game_row(prev, game) if prev else dict(game)
+    combined = list(by_id.values()) + without_id
+    seen: set[tuple] = set()
+    out: list[dict] = []
+    for game in combined:
+        key = _game_match_key(game)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(game)
+    return out
 
 
 def _append_game(games: list[dict], seen: set, game: dict) -> None:
@@ -1575,6 +1683,54 @@ def match_winner_team(game: dict) -> str | None:
     return None
 
 
+def is_domestic_league_standings_comp(comp_name: str) -> bool:
+    """True for standard domestic league tables (single table, not cups/UEFA/international)."""
+    base_comp, mls_view = resolve_competition_query(comp_name)
+    if config.is_one_off_competition(base_comp):
+        return False
+    if base_comp in _UEFA_COMPETITIONS:
+        return False
+    if mls_view:
+        return False
+    if config.is_national_team_competition(base_comp):
+        return False
+    if cup_format(base_comp):
+        return False
+    if standings_layout_for(comp_name) != STANDINGS_LAYOUT_SINGLE:
+        return False
+    if base_comp in {
+        "United States/MLS",
+        "United States/NWSL",
+        config.LIGA_MX_COMPETITION,
+        LEAGUES_CUP_COMPETITION,
+    }:
+        return False
+    return True
+
+
+def filter_games_for_standings_competition(
+    games: list[dict], comp_name: str
+) -> list[dict]:
+    """Drop rows whose ``competition`` does not match the standings target.
+
+    Prevents cup/continental results mis-tagged in SQLite/CSV from changing a
+    domestic league table. When ``competition`` is missing, the row is kept
+    (it was already bucketed under this competition during batch load).
+    """
+    base_comp, _view = resolve_competition_query(comp_name)
+    target = canonical_standings_competition(base_comp)
+    if not target:
+        return list(games or [])
+    out: list[dict] = []
+    for game in games or []:
+        raw = str(game.get("competition") or "").strip()
+        if raw:
+            if canonical_standings_competition(raw) != target:
+                continue
+        out.append(game)
+    return out
+
+
 def collect_competition_games(comp_name: str) -> list[dict]:
     """Gather completed results for a competition from all historical sources.
 
@@ -1584,7 +1740,12 @@ def collect_competition_games(comp_name: str) -> list[dict]:
     """
     warm_competition_games_cache()
     base_comp, _view = resolve_competition_query(comp_name)
-    return (_ALL_GAMES_BY_COMPETITION or {}).get(base_comp, [])
+    target = canonical_standings_competition(base_comp)
+    cache = _ALL_GAMES_BY_COMPETITION or {}
+    games = cache.get(target, [])
+    if not games and base_comp != target:
+        games = cache.get(base_comp, [])
+    return filter_games_for_standings_competition(games, base_comp)
 
 
 def warm_competition_games_cache(force: bool = False) -> None:

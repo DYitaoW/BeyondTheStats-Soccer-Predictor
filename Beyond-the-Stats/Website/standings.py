@@ -35,9 +35,11 @@ from competition_rules import (
     cup_format,
     current_competition_phase,
     extract_group_label,
+    filter_games_for_standings_competition,
     filter_games_to_liga_mx_tournament,
     filter_games_to_active_season,
     filter_mls_regular_season_games,
+    is_domestic_league_standings_comp,
     load_wc_team_groups,
     mls_conference,
     normalize_team_key,
@@ -370,6 +372,37 @@ def _filter_games_to_known_roster(games: list, competition: str) -> list:
     return out
 
 
+def _merge_standings_rows(existing: dict, incoming: dict, canon: str) -> dict:
+    """Merge two table rows for the same canonical club.
+
+    Identical duplicate rows (mapping served the same stats twice) collapse to one.
+    Complementary alias rows (``Man City`` / ``Manchester City``) sum P/W/D/L/GF/GA/Pts.
+    """
+    try:
+        eP, iP = int(existing.get("P") or 0), int(incoming.get("P") or 0)
+    except Exception:
+        return {**incoming, "team": canon}
+    if iP <= 0:
+        return {**existing, "team": canon}
+    if eP <= 0:
+        return {**incoming, "team": canon}
+    if (
+        eP == iP
+        and existing.get("W") == incoming.get("W")
+        and existing.get("D") == incoming.get("D")
+        and existing.get("L") == incoming.get("L")
+        and existing.get("Pts") == incoming.get("Pts")
+        and existing.get("GF") == incoming.get("GF")
+        and existing.get("GA") == incoming.get("GA")
+    ):
+        return {**existing, "team": canon}
+    out = {**existing, "team": canon}
+    for stat in ("P", "W", "D", "L", "GF", "GA", "Pts"):
+        out[stat] = int(existing.get(stat) or 0) + int(incoming.get(stat) or 0)
+    out["GD"] = int(out.get("GF") or 0) - int(out.get("GA") or 0)
+    return out
+
+
 def _dedupe_standings_groups(standings: dict, comp_name: str) -> dict:
     """Collapse duplicate team rows that survived incomplete name mapping.
 
@@ -396,14 +429,7 @@ def _dedupe_standings_groups(standings: dict, comp_name: str) -> dict:
                 by_key[key] = cloned
                 order.append(key)
             else:
-                existing = by_key[key]
-                try:
-                    if int(entry.get("P") or 0) > int(existing.get("P") or 0):
-                        cloned = dict(entry)
-                        cloned["team"] = canon
-                        by_key[key] = cloned
-                except Exception:
-                    pass
+                by_key[key] = _merge_standings_rows(by_key[key], entry, canon)
         deduped = [by_key[k] for k in order]
         for idx, row in enumerate(deduped, start=1):
             row["rank"] = idx
@@ -546,17 +572,7 @@ def _align_standings_to_canonical_roster(standings: dict, comp_name: str) -> dic
     layout = str(standings.get("standings_layout") or "")
 
     def _merge_entry(existing: dict, incoming: dict, canon: str) -> dict:
-        """Prefer the fuller row; when both have games, keep higher P."""
-        try:
-            if int(incoming.get("P") or 0) >= int(existing.get("P") or 0):
-                merged = dict(incoming)
-                merged["team"] = canon
-                return merged
-        except Exception:
-            merged = dict(incoming)
-            merged["team"] = canon
-            return merged
-        return existing
+        return _merge_standings_rows(existing, incoming, canon)
 
     def _roster_for_group(group_name: str) -> list[str]:
         if not roster:
@@ -1184,8 +1200,10 @@ def _compute_standings_from_history(comp_name, force_recompute=False):
         collect_competition_games(comp_name),
         base_comp,
     )
-    # Denmark: drop any non-roster (e.g. historical DK1→Bundesliga) contamination.
-    if base_comp == "Denmark/Danish Superliga":
+    comp_games = filter_games_for_standings_competition(comp_games, base_comp)
+    # Domestic leagues: only fixtures between two clubs on the league roster
+    # (excludes cup ties vs lower divisions and mis-bucketed continental games).
+    if is_domestic_league_standings_comp(base_comp):
         comp_games = _filter_games_to_known_roster(comp_games, base_comp)
     if base_comp == config.LIGA_MX_COMPETITION or base_comp.startswith("Mexico/"):
         # Liga MX already has tournament filtering; re-apply after season filter.
