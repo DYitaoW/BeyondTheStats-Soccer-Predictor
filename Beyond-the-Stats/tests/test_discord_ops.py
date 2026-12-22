@@ -106,6 +106,19 @@ class DiscordOpsPayloadTests(unittest.TestCase):
         self.assertEqual(discord_ops.pipeline_event_label("api"), "Manual refresh")
         self.assertEqual(discord_ops.pipeline_event_label("api-retrain", full_retrain=True), "Manual retrain")
 
+    def test_automatic_refresh_is_quiet_unless_it_fails(self):
+        self.assertFalse(discord_ops.should_notify_pipeline_event("scheduled", phase="started"))
+        self.assertFalse(discord_ops.should_notify_pipeline_event("scheduled", phase="finished", ok=True))
+        self.assertTrue(discord_ops.should_notify_pipeline_event("scheduled", phase="finished", ok=False))
+        self.assertTrue(discord_ops.should_notify_pipeline_event("api", phase="started"))
+        self.assertTrue(discord_ops.should_notify_pipeline_event("api", phase="finished", ok=True))
+
+    def test_refresh_timestamp_converts_to_eastern(self):
+        self.assertEqual(
+            discord_ops.format_refresh_timestamp("2026-12-22T07:00:00+00:00"),
+            "2026-12-22 02:00:00 ET",
+        )
+
 
 class DiscordOpsDeliveryTests(unittest.TestCase):
     def test_webhook_post_when_allowed_in_tests(self):
@@ -183,6 +196,18 @@ class DiscordBotCommandTests(unittest.TestCase):
             unknown = discord_ops_bot.handle_command("!bts nope", "http://127.0.0.1:8000")
             self.assertIn("Unknown command", unknown or "")
             self.assertIn("!bts restart", help_text or "")
+            self.assertIn("!bts lastrefresh", help_text or "")
+
+    def test_lastrefresh_is_public_and_formats_eastern_time(self):
+        snapshot = {
+            "ok": True,
+            "health": {"status": "healthy"},
+            "last_refresh_utc": "2026-12-22T07:00:00+00:00",
+        }
+        with mock.patch.dict(os.environ, {"DISCORD_COMMAND_PREFIX": "!bts"}, clear=False):
+            with mock.patch.object(discord_ops_bot, "fetch_backend_snapshot", return_value=snapshot):
+                reply = discord_ops_bot.handle_command("!bts lastrefresh", "http://127.0.0.1:8000")
+        self.assertEqual(reply, "Last refresh: `2026-12-22 02:00:00 ET`")
 
     def test_channel_allowlist(self):
         env = {"DISCORD_CHANNEL_ID": "111", "DISCORD_OPS_USER_ID": "222"}
@@ -252,13 +277,25 @@ class BackendNotifyHookTests(unittest.TestCase):
         server = BackendServer(BackendConfig(serve_website=False, enable_watcher=False))
         proc = mock.Mock()
         proc.returncode = 0
-        proc._bts_trigger = "scheduled"
+        proc._bts_trigger = "api"
         proc._bts_full_retrain = False
         with mock.patch.object(server, "_notify_ops") as notify:
             server._notify_pipeline_finished(proc)
             self.assertEqual(notify.call_count, 1)
             self.assertEqual(notify.call_args[0][0], "pipeline_finished")
             self.assertIn("finished", notify.call_args[0][1])
+
+    def test_successful_scheduled_refresh_stays_quiet(self):
+        from Backend.server import BackendConfig, BackendServer
+
+        server = BackendServer(BackendConfig(serve_website=False, enable_watcher=False))
+        proc = mock.Mock()
+        proc.returncode = 0
+        proc._bts_trigger = "scheduled"
+        proc._bts_full_retrain = False
+        with mock.patch.object(server, "_notify_ops") as notify:
+            server._notify_pipeline_finished(proc)
+            notify.assert_not_called()
 
 
 if __name__ == "__main__":

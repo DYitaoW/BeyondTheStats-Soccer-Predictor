@@ -156,6 +156,37 @@ def hostname_label() -> str:
         return "unknown-host"
 
 
+def is_automatic_refresh_trigger(trigger: str) -> bool:
+    return (trigger or "").strip().lower() in {"scheduled", "daily"}
+
+
+def should_notify_pipeline_event(trigger: str, *, phase: str, ok: bool | None = None) -> bool:
+    """Daily automatic refreshes stay quiet unless they fail.
+
+    Manual startup, on-demand refresh/retrain, and any asked-for status still notify.
+    """
+    if not is_automatic_refresh_trigger(trigger):
+        return True
+    if phase == "started":
+        return False
+    if phase == "finished" and ok:
+        return False
+    return True
+
+
+def format_refresh_timestamp(raw: object) -> str:
+    text = "" if raw is None else str(raw).strip()
+    if not text:
+        return "unknown"
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S ET")
+    except Exception:
+        return text
+
+
 def pipeline_event_label(trigger: str, *, full_retrain: bool = False) -> str:
     trigger = (trigger or "unknown").strip().lower()
     if trigger in {"scheduled", "daily"}:
@@ -467,7 +498,7 @@ def format_status_message(snapshot: dict[str, Any]) -> str:
     backend = pipeline.get("backend") or {}
     lines = [
         f"Backend **{health.get('status') or 'healthy'}**",
-        f"Last refresh: `{snapshot.get('last_refresh_utc') or 'unknown'}`",
+        f"Last refresh: `{format_refresh_timestamp(snapshot.get('last_refresh_utc'))}`",
     ]
     if backend:
         trigger = backend.get("trigger") or "unknown"

@@ -547,19 +547,20 @@ class BackendServer:
             self._pipeline_timeout_hit = False
             self._pipeline_kill_reason = None
             self._tee_pipeline_output()
-            from shared.discord_ops import pipeline_event_label
+            from shared.discord_ops import pipeline_event_label, should_notify_pipeline_event
 
-            self._notify_ops(
-                "pipeline_started",
-                f"{pipeline_event_label(trigger, full_retrain=full_retrain)} started",
-                description="The data pipeline is running. A second message will follow when it finishes.",
-                level="info",
-                fields={
-                    "Trigger": trigger,
-                    "Full retrain": str(full_retrain),
-                    "PID": str(proc.pid),
-                },
-            )
+            if should_notify_pipeline_event(trigger, phase="started"):
+                self._notify_ops(
+                    "pipeline_started",
+                    f"{pipeline_event_label(trigger, full_retrain=full_retrain)} started",
+                    description="The data pipeline is running. A second message will follow when it finishes.",
+                    level="info",
+                    fields={
+                        "Trigger": trigger,
+                        "Full retrain": str(full_retrain),
+                        "PID": str(proc.pid),
+                    },
+                )
             return True
         except Exception as exc:
             LOG.exception("[pipeline] failed to start")
@@ -987,7 +988,7 @@ class BackendServer:
             duration_s = None
             if self._pipeline_started_monotonic is not None:
                 duration_s = max(0.0, time.monotonic() - self._pipeline_started_monotonic)
-            from shared.discord_ops import pipeline_event_label
+            from shared.discord_ops import pipeline_event_label, should_notify_pipeline_event
 
             label = pipeline_event_label(trigger, full_retrain=full_retrain)
             if self._pipeline_timeout_hit:
@@ -1019,13 +1020,14 @@ class BackendServer:
                 if len(failed) > 8:
                     preview += f" (+{len(failed) - 8} more)"
                 fields["Failed steps"] = preview
-            self._notify_ops(
-                "pipeline_finished",
-                title,
-                description=description,
-                level=level,
-                fields=fields,
-            )
+            if should_notify_pipeline_event(trigger, phase="finished", ok=ok):
+                self._notify_ops(
+                    "pipeline_finished",
+                    title,
+                    description=description,
+                    level=level,
+                    fields=fields,
+                )
         except Exception:
             LOG.exception("[discord] pipeline finished notify failed")
         finally:

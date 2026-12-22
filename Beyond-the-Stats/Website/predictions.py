@@ -2549,7 +2549,7 @@ def _run_full_pipeline_once(*, full_retrain: bool = True):
     _notify_ops_refresh(
         "pipeline_started",
         f"{label} started",
-        description="Inline website refresh is running (no BackendServer hook).",
+        description="On-demand website refresh is running (no BackendServer hook).",
         level="info",
         fields={"Trigger": "website", "Full retrain": str(full_retrain)},
     )
