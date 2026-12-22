@@ -1,0 +1,381 @@
+Beyond the Stats — Discord ops queries and API responses
+======================================================
+
+Captured: 2026-12-22 1:41 PM ET
+Bot API base: http://127.0.0.1:8000
+Default command prefix: !bts
+Slash group: /bts
+
+This file lists every Discord query the ops bot accepts, the HTTP
+requests those queries make, and the responses returned by a live
+local backend plus the bot command handler.
+
+Public commands work in DISCORD_CHANNEL_ID, or in a DM from
+DISCORD_OPS_USER_ID. Admin commands run only when the author id
+matches DISCORD_OPS_USER_ID.
+
+Slash commands and prefix commands share the same handler. These
+pairs produce the same reply:
+
+  /bts ping          ==  !bts ping          ==  @Bot ping
+  /bts status        ==  !bts status        ==  !bts health
+  /bts lastrefresh   ==  !bts lastrefresh   ==  !bts last-refresh
+                                            ==  !bts refreshed
+  /bts help          ==  !bts help          ==  !bts ?
+  /bts restart       ==  !bts restart
+  /bts refresh       ==  !bts refresh
+  /bts retrain       ==  !bts retrain
+  /bts pipeline      ==  !bts pipeline
+  /bts logs          ==  !bts logs
+
+
+1. Discord queries and bot replies
+----------------------------------
+
+Query: /bts ping
+Also:  !bts ping, @Bot ping
+HTTP:  none
+Reply:
+  pong · 2026-12-22 13:41:00 ET
+
+Query: /bts status
+Also:  !bts status, !bts health
+HTTP:  GET /api/health
+       GET /api/pipeline/status
+Reply:
+  Backend **healthy**
+  Last refresh: `unknown`
+
+Query: /bts lastrefresh
+Also:  !bts lastrefresh, !bts last-refresh, !bts refreshed
+HTTP:  GET /api/health
+       GET /api/pipeline/status
+Reply:
+  Last refresh: `unknown`
+
+Query: /bts help
+Also:  !bts help, !bts ?
+HTTP:  none
+Reply:
+  Commands: `/bts ping`, `/bts status`, `/bts lastrefresh`, `/bts help`.
+  Prefix fallback: `!bts ping`, `!bts status`, `!bts lastrefresh`, `!bts help`.
+  Admin (`DISCORD_OPS_USER_ID` only): `/bts restart`, `/bts refresh`, `/bts retrain`, `/bts pipeline`, `/bts logs`.
+  A successful automatic daily refresh stays quiet. Failures and on-demand refreshes still post.
+
+Query: /bts restart
+Also:  !bts restart
+HTTP:  none. After the reply, the bot launches startbts.py.
+Reply when DISCORD_OPS_USER_ID is unset:
+  Admin commands need `DISCORD_OPS_USER_ID` in `.env`.
+Reply when the author is not the ops user:
+  Admin commands are limited to the configured Discord ops user.
+Reply when the ops user runs it:
+  Restarting the backend now.
+
+Query: /bts refresh
+Also:  !bts refresh
+HTTP:  POST /api/refresh
+       Headers: X-Admin-Token: <MUTATION_API_TOKEN>
+                Authorization: Bearer <MUTATION_API_TOKEN>
+       Body: {}
+Reply when DISCORD_OPS_USER_ID is unset:
+  Admin commands need `DISCORD_OPS_USER_ID` in `.env`.
+Reply when the author is not the ops user:
+  Admin commands are limited to the configured Discord ops user.
+Reply when the ops user runs it and MUTATION_API_TOKEN is unset:
+  Refresh failed (HTTP 0): MUTATION_API_TOKEN is not set
+Reply when the API accepts the refresh:
+  Refresh accepted queued.
+
+Query: /bts retrain
+Also:  !bts retrain
+HTTP:  POST /api/retrain
+       Headers: X-Admin-Token: <MUTATION_API_TOKEN>
+                Authorization: Bearer <MUTATION_API_TOKEN>
+       Body: {}
+Reply when DISCORD_OPS_USER_ID is unset:
+  Admin commands need `DISCORD_OPS_USER_ID` in `.env`.
+Reply when the author is not the ops user:
+  Admin commands are limited to the configured Discord ops user.
+Reply when the ops user runs it and MUTATION_API_TOKEN is unset:
+  Retrain failed (HTTP 0): MUTATION_API_TOKEN is not set
+Reply when the API accepts the retrain:
+  Retrain accepted queued.
+
+Query: /bts pipeline
+Also:  !bts pipeline
+HTTP:  GET /api/health
+       GET /api/pipeline/status
+Reply when DISCORD_OPS_USER_ID is unset:
+  Admin commands need `DISCORD_OPS_USER_ID` in `.env`.
+Reply when the author is not the ops user:
+  Admin commands are limited to the configured Discord ops user.
+Reply when the ops user runs it:
+  Last refresh: `unknown`
+  Failed steps: none
+
+Query: /bts logs
+Also:  !bts logs
+HTTP:  GET /api/pipeline/logs?tail=20&format=text
+       If that request fails, the bot falls back to local log files.
+Reply when DISCORD_OPS_USER_ID is unset:
+  Admin commands need `DISCORD_OPS_USER_ID` in `.env`.
+Reply when the author is not the ops user:
+  Admin commands are limited to the configured Discord ops user.
+Reply from this capture, after the text logs API failed:
+  [discord-bot] Discord ops bot skipped: no DISCORD_BOT_TOKEN or DISCORD_WEBHOOK_URL. Checked /agent/repos/BeyondTheStats-Soccer-Predictor/Beyond-the-Stats/.env (missing), /agent/repos/BeyondTheStats-Soccer-Predictor/.env (missing)
+
+Query: !bts nope
+HTTP:  none
+Reply:
+  Unknown command `nope`. Try `!bts help`.
+
+Wrong channel:
+  This bot only answers in the configured ops channel.
+
+
+2. Backend HTTP queries used by the bot
+---------------------------------------
+
+Base URL: BTS_API_BASE, default http://127.0.0.1:8000
+
+GET /api/health
+Used by: status, lastrefresh, pipeline, health watcher
+Auth:    none
+Live status: 200
+Live response:
+{
+  "ok": true,
+  "status": "healthy",
+  "service": "beyond-the-stats-backend",
+  "timestamp": "2026-12-22T18:41:00.658278+00:00",
+  "last_refresh_utc": null,
+  "poller": {
+    "started": true,
+    "thread_alive": true,
+    "last_cycle_utc": "2026-12-22T18:40:56.640675+00:00",
+    "last_cycle_games": 3,
+    "competitions_in_memory": [
+      "Portugal/Liga Portugal",
+      "Club Friendlies"
+    ],
+    "total_games_in_memory": 3,
+    "last_polled_utc": "2026-12-22T18:40:56.568501+00:00",
+    "effective_poll_date": "2026-12-22",
+    "poll_dates": [
+      "2026-12-22",
+      "2026-12-23"
+    ]
+  }
+}
+
+GET /health
+Same handler as /api/health. Live status: 200. Same body shape.
+
+GET /api/last-refresh
+Used by: related refresh timestamp lookup
+Auth:    none
+Live status: 200
+Live response:
+{
+  "ok": true,
+  "last_refresh_utc": null
+}
+
+GET /api/pipeline/status
+Used by: status, lastrefresh, pipeline
+Auth:    none
+Live status: 200
+Live response:
+{
+  "ok": true,
+  "last_refresh_utc": null,
+  "pipeline": {},
+  "backend": {},
+  "sub_pipelines": {
+    "global": [],
+    "mls": [],
+    "extra": [],
+    "post": [],
+    "other": []
+  },
+  "failed_steps": [],
+  "log": {
+    "file": "Beyond-the-Stats/Output/Logs/pipeline_latest.log",
+    "bytes": 0,
+    "lines": 0,
+    "exists": false,
+    "highlights": [],
+    "logs_api": "/api/pipeline/logs"
+  },
+  "services": {
+    "live_score_poller": true,
+    "apns_notifications": false,
+    "apns_live_activities": false,
+    "mutation_auth": false
+  }
+}
+
+GET /api/pipeline/logs?tail=20&format=text
+Used by: /bts logs
+Auth:    none
+Live status: 500
+Live response:
+{
+  "error": "Internal server error"
+}
+Server error:
+  TypeError: Response.__init__() got an unexpected keyword argument 'mimetype'
+  Website/routes/admin.py api_pipeline_logs()
+
+GET /api/pipeline/logs?tail=20&format=json
+Auth:    none
+Live status: 200
+Live response:
+{
+  "log_file": "Beyond-the-Stats/Output/Logs/pipeline_latest.log",
+  "exists": false,
+  "bytes": 0,
+  "lines": [],
+  "returned_lines": 0,
+  "truncated": false,
+  "text": "",
+  "highlights": [],
+  "ok": true
+}
+
+POST /api/refresh
+Used by: /bts refresh
+Auth:    X-Admin-Token or Authorization: Bearer <MUTATION_API_TOKEN>
+Body:    {}
+Live status without a token: 401
+Live response:
+{
+  "ok": false,
+  "error": "Unauthorized"
+}
+Authorized success when BackendServer is running:
+{
+  "ok": true,
+  "queued": true,
+  "mode": "backend",
+  "full_retrain": false
+}
+Authorized conflict when a pipeline is already running:
+{
+  "ok": false,
+  "queued": false,
+  "mode": "backend",
+  "full_retrain": false,
+  "error": "Pipeline already running or could not start."
+}
+Pipeline disabled:
+{
+  "ok": false,
+  "error": "Pipeline disabled (set PIPELINE_ENABLED=1 to enable)"
+}
+
+POST /api/retrain
+Used by: /bts retrain
+Auth:    X-Admin-Token or Authorization: Bearer <MUTATION_API_TOKEN>
+Body:    {}
+Live status without a token: 401
+Live response:
+{
+  "ok": false,
+  "error": "Unauthorized"
+}
+Authorized success when BackendServer is running:
+{
+  "ok": true,
+  "queued": true,
+  "mode": "backend",
+  "full_retrain": true,
+  "message": "Full model retrain queued."
+}
+
+
+3. Discord HTTP queries the backend and bot send
+------------------------------------------------
+
+Webhook post
+  POST DISCORD_WEBHOOK_URL
+  Body: embed payload below
+  Success: HTTP 2xx
+
+Channel post
+  POST https://discord.com/api/v10/channels/<DISCORD_CHANNEL_ID>/messages
+  Header: Authorization: Bot <DISCORD_BOT_TOKEN>
+  Body: embed payload below
+  Success: HTTP 2xx
+
+DM post
+  POST https://discord.com/api/v10/users/@me/channels
+  Header: Authorization: Bot <DISCORD_BOT_TOKEN>
+  Body: {"recipient_id": "<DISCORD_OPS_USER_ID>"}
+  Then:
+  POST https://discord.com/api/v10/channels/<dm_channel_id>/messages
+  Header: Authorization: Bot <DISCORD_BOT_TOKEN>
+  Body: embed payload below
+
+Sample embed body for a lifecycle post:
+{
+  "embeds": [
+    {
+      "title": "Backend started",
+      "color": 3066993,
+      "timestamp": "2026-12-22T18:41:01+00:00",
+      "footer": {
+        "text": "Beyond the Stats · hostname"
+      },
+      "description": "Beyond the Stats backend is up.",
+      "fields": [
+        {
+          "name": "When",
+          "value": "2026-12-22 13:41:01 ET",
+          "inline": true
+        },
+        {
+          "name": "API",
+          "value": "http://127.0.0.1:8000",
+          "inline": true
+        }
+      ]
+    }
+  ],
+  "content": ""
+}
+
+Lifecycle events that post this embed shape:
+  backend_started          Backend started / bot ping
+  backend_stopped          Backend stopped
+  pipeline failed          Daily refresh failed
+  pipeline started/finished Manual refresh / retrain
+  pipeline skipped/timeout Memory budget, PIPELINE_ENABLED=0, non-zero exit
+  watcher failure          Fixture watcher refresh failed
+  backend_unreachable      /api/health failed twice
+  backend_recovered        /api/health is responding again
+  ops_test                 --test post
+  ops_bot_started          Bot or watcher came online
+
+Successful automatic daily refreshes stay quiet. Failures still post.
+
+
+4. Health watcher queries
+-------------------------
+
+Every DISCORD poll interval, default 30 seconds:
+  GET {BTS_API_BASE}/api/health
+  GET {BTS_API_BASE}/api/pipeline/status
+
+Two failed probes post "Backend unreachable".
+One later success posts "Backend recovered".
+
+
+5. Notes from this capture
+--------------------------
+
+- last_refresh_utc was null because this local backend had not completed a pipeline refresh.
+- POST /api/refresh and POST /api/retrain were captured without MUTATION_API_TOKEN, so both returned 401 Unauthorized. A live authorized refresh was not triggered.
+- GET /api/pipeline/logs?format=text returned HTTP 500 on this backend. /bts logs then fell back to a local log file.
+- Timestamps in API JSON are UTC. Bot replies convert refresh times to America/New_York and label them ET.
