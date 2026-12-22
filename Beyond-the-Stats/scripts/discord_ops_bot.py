@@ -322,7 +322,13 @@ def run_poll_only(api_base: str, interval_s: float) -> int:
 
 
 def _want_message_content_intent() -> bool:
-    raw = (os.environ.get("DISCORD_MESSAGE_CONTENT_INTENT") or "1").strip().lower()
+    """Slash commands do not need Message Content. Default off so Gateway stays up.
+
+    Requesting this privileged intent while it is disabled in the Developer
+    Portal makes Discord close the socket with 4014. discord.py 2.7 can then
+    retry for a long time, and the bot stays offline.
+    """
+    raw = (os.environ.get("DISCORD_MESSAGE_CONTENT_INTENT") or "0").strip().lower()
     return raw in {"1", "true", "yes", "on"}
 
 
@@ -349,10 +355,17 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
             self.tree = app_commands.CommandTree(self)
 
         async def setup_hook(self) -> None:
-            _register_slash_commands(self.tree, api_base)
+            try:
+                _register_slash_commands(self.tree, api_base)
+            except Exception:
+                LOG.exception("[discord] slash-command registration failed; Gateway login will continue")
 
         async def on_ready(self) -> None:
             LOG.info("[discord] logged in as %s", self.user)
+            try:
+                await self.change_presence(status=discord.Status.online)
+            except Exception:
+                LOG.exception("[discord] could not set online presence")
             if not synced["value"]:
                 await _sync_slash_commands(self)
                 synced["value"] = True
@@ -444,20 +457,27 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
         intents.message_content = bool(message_content)
         return OpsClient(intents=intents)
 
+    want_content = _want_message_content_intent()
     try:
-        _build_client(_want_message_content_intent()).run(token, log_handler=None)
+        _build_client(want_content).run(token, log_handler=None)
     except discord.PrivilegedIntentsRequired:
         LOG.error(
-            "[discord] Message Content Intent is requested in code but disabled in the "
-            "Developer Portal. Reconnecting without that intent. Use /bts ping; "
-            "prefix commands like !bts ping need the intent, or mention the bot."
+            "[discord] Discord rejected a privileged intent (close 4014). "
+            "Reconnecting without Message Content Intent so the bot can stay online. "
+            "Use /bts ping."
         )
         try:
             _build_client(False).run(token, log_handler=None)
         except KeyboardInterrupt:
             pass
+        except Exception:
+            LOG.exception("[discord] Gateway reconnect without privileged intents failed")
+            return 1
     except KeyboardInterrupt:
         pass
+    except Exception:
+        LOG.exception("[discord] Gateway bot stopped")
+        return 1
     finally:
         stop.set()
     return 0

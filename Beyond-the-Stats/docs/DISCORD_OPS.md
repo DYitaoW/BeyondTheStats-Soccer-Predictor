@@ -35,8 +35,9 @@ so it can poll `/api/health`.
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) → **New Application**.
 2. **Bot** → **Reset Token** → copy the token.
-3. Optional: enable **Message Content Intent** if you want `!bts ping` typed in a channel.
-   Slash commands (`/bts ping`) do not need that privileged intent.
+3. Leave **Message Content Intent** off unless you specifically want `!bts ping`
+   typed in a channel. The bot stays online with slash commands (`/bts ping`)
+   and does not request that privileged intent by default.
 4. **OAuth2** → **URL Generator**: scopes `bot` and `applications.commands`; permissions **Send Messages**, **Embed Links**, **Read Message History**.
 5. Invite the bot to your server. If `/bts` does not appear, re-invite with those scopes.
 6. Enable Discord Developer Mode, right-click the channel → **Copy Channel ID**.

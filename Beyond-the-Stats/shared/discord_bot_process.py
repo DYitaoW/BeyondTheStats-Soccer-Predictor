@@ -294,7 +294,8 @@ def start_discord_ops_bot(
         return None
     log_fh.close()
     pid_path.write_text(str(proc.pid), encoding="utf-8")
-    ready = _wait_for_bot_ready(proc, log_path, mode)
+    log_offset = log_path.stat().st_size if log_path.is_file() else 0
+    ready = _wait_for_bot_ready(proc, log_path, mode, start_offset=log_offset)
     if proc.poll() is not None:
         emit(f"[!] Discord ops bot exited during startup (rc={proc.returncode}). See {log_path}")
         _emit_log_tail(log_path, emit)
@@ -326,7 +327,13 @@ def _emit_log_tail(log_path: Path, emit: Printer, lines: int = 12) -> None:
         emit(f"      {line}")
 
 
-def _wait_for_bot_ready(proc: subprocess.Popen, log_path: Path, mode: str, timeout_s: float = 12.0) -> bool:
+def _wait_for_bot_ready(
+    proc: subprocess.Popen,
+    log_path: Path,
+    mode: str,
+    timeout_s: float = 20.0,
+    start_offset: int = 0,
+) -> bool:
     """Wait until the companion logs a successful login, or the process exits."""
     needles = ("logged in as",) if mode == "bot" else ("watching", "watcher started", "Discord ops watcher")
     deadline = time.time() + max(1.0, timeout_s)
@@ -334,7 +341,9 @@ def _wait_for_bot_ready(proc: subprocess.Popen, log_path: Path, mode: str, timeo
         if proc.poll() is not None:
             return False
         try:
-            text = log_path.read_text(encoding="utf-8", errors="replace")
+            with log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                handle.seek(max(0, start_offset))
+                text = handle.read()
         except Exception:
             text = ""
         lowered = text.lower()
