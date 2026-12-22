@@ -321,7 +321,7 @@ class DiscordBotCommandTests(unittest.TestCase):
         tree = app_commands.CommandTree(client)
         discord_ops_bot._register_slash_commands(tree, "http://127.0.0.1:8000")
         names = sorted(command.name for command in tree.get_commands())
-        self.assertEqual(names, ["bts", "nfl"])
+        self.assertEqual(names, ["bts"])
         group = next(command for command in tree.get_commands() if command.name == "bts")
         child_names = sorted(child.name for child in group.commands)
         self.assertEqual(
@@ -333,15 +333,11 @@ class DiscordBotCommandTests(unittest.TestCase):
             sorted(child.name for child in nested.commands),
             ["matchup", "pipeline", "playoffs", "refresh", "retrain", "status", "tables", "team", "train"],
         )
-        nfl_group = next(command for command in tree.get_commands() if command.name == "nfl")
-        self.assertEqual(
-            sorted(child.name for child in nfl_group.commands),
-            ["matchup", "pipeline", "playoffs", "refresh", "retrain", "status", "tables", "team", "train"],
-        )
         paths = discord_ops_bot._slash_command_paths(tree)
         self.assertIn("/bts nfl status", paths)
         self.assertIn("/bts nfl matchup", paths)
-        self.assertIn("/nfl playoffs", paths)
+        self.assertIn("/bts nfl playoffs", paths)
+        self.assertNotIn("/nfl playoffs", paths)
 
     def test_lastrefresh_is_public_and_formats_eastern_time(self):
         snapshot = {

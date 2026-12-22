@@ -30,7 +30,7 @@ Play-by-play files are not loaded in this first pass. The weekly player file alr
 
 `GET /api/nfl/tables` returns AFC and NFC division tables, conference tables, and simulated `playoff_pct`, `division_pct`, `conference_pct`, and `super_bowl_pct`. Optional filters: `conference=AFC|NFC`, `division=East|North|South|West`, `runs=100..5000`.
 
-Discord: `/nfl status`, `/nfl matchup`, `/nfl team`, `/nfl tables`, `/nfl playoffs`, and `/nfl train` (ops user only). Prefix form: `!bts nfl matchup BUF MIA`. Restart the bot after updating so the new slash commands register.
+Discord: `/bts nfl status`, `/bts nfl matchup`, `/bts nfl team`, `/bts nfl tables`, `/bts nfl playoffs`, and `/bts nfl train` (ops user only). Prefix form: `!bts nfl matchup BUF MIA`. Restart the bot after updating so the slash commands register once under `/bts`.
 
 ## Model
 
@@ -57,7 +57,7 @@ Manual controls:
 
 - `POST /api/nfl/refresh` and `POST /api/nfl/retrain` (admin token)
 - `python startbts nfl-refresh` and `python startbts nfl-retrain`
-- Discord `/nfl refresh`, `/nfl retrain`, and `/nfl pipeline`
+- Discord `/bts nfl refresh`, `/bts nfl retrain`, and `/bts nfl pipeline`
 
 The backend posts NFL start and finish results to Discord, including holdout accuracy and the current Super Bowl leader.
 

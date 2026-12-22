@@ -93,15 +93,15 @@ cd Beyond-the-Stats
 | `/bts retrain` or `!bts retrain` | `POST /api/retrain` |
 | `/bts pipeline` or `!bts pipeline` | Last pipeline step results |
 | `/bts logs` or `!bts logs` | Recent pipeline log lines, plus the latest fixture-watcher error excerpt when a watcher log exists |
-| `/bts nfl status` or `/nfl status` or `!bts nfl status` | NFL store counts and model holdout accuracy |
-| `/bts nfl matchup` or `/nfl matchup` or `!bts nfl matchup BUF MIA` | Head-to-head win odds, quarterbacks, and offense/defense ranks |
-| `/bts nfl team` or `/nfl team` or `!bts nfl team BUF` | Team offense, defense, season rank, and quarterback |
-| `/bts nfl tables` or `/nfl tables` or `!bts nfl tables AFC East` | Division and conference records with playoff odds |
-| `/bts nfl playoffs` or `/nfl playoffs` or `!bts nfl playoffs` | Playoff, conference, and Super Bowl odds |
-| `/bts nfl refresh` or `/nfl refresh` | Refresh NFL data after soccer is idle. Ops user only. |
-| `/bts nfl retrain` or `/nfl retrain` or `/nfl train` | Force an NFL retrain. Ops user only. |
+| `/bts nfl status` or `!bts nfl status` | NFL store counts and model holdout accuracy |
+| `/bts nfl matchup` or `!bts nfl matchup BUF MIA` | Head-to-head win odds, quarterbacks, and offense/defense ranks |
+| `/bts nfl team` or `!bts nfl team BUF` | Team offense, defense, season rank, and quarterback |
+| `/bts nfl tables` or `!bts nfl tables AFC East` | Division and conference records with playoff odds |
+| `/bts nfl playoffs` or `!bts nfl playoffs` | Playoff, conference, and Super Bowl odds |
+| `/bts nfl refresh` | Refresh NFL data after soccer is idle. Ops user only. |
+| `/bts nfl retrain` or `/bts nfl train` | Force an NFL retrain. Ops user only. |
 
-Start the backend with `python3 startbts`. That command restarts the Discord bot from the launchd install, reloads the backend, waits until `/api/health` and `/api/nfl/status` answer, and queues the NFL refresh. It also waits for the slash-command sync and prints the result. The log should include `/bts nfl` and `/nfl`. A backend restart also restarts the bot when the script hash no longer matches the process that is already running. The bot syncs those commands to the ops server and replaces the previous global command list, so Discord is not left showing an older `/bts` menu.
+Start the backend with `python3 startbts`. That command restarts the Discord bot from the launchd install, reloads the backend, waits until `/api/health` and `/api/nfl/status` answer, and queues the NFL refresh. It also waits for the slash-command sync and prints the result. The log should include `/bts nfl`. A backend restart also restarts the bot when the script hash no longer matches the process that is already running. The bot syncs those commands to the ops server and clears the global command list, so Discord shows one `/bts` menu.
 
 The prefix is `DISCORD_COMMAND_PREFIX` (default `!bts`). Public commands are
 accepted in `DISCORD_CHANNEL_ID`, and in a DM from `DISCORD_OPS_USER_ID`.

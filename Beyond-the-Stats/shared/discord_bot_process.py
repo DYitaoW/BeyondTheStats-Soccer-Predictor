@@ -508,7 +508,7 @@ def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer
     elif mode == "bot":
         synced = _wait_for_slash_sync(proc, log_path, start_offset=log_offset)
         if synced:
-            emit("[+] Discord slash commands synced. Type /bts nfl or /nfl in the ops channel.")
+            emit("[+] Discord slash commands synced. Type /bts nfl in the ops channel.")
         else:
             emit("[!] Discord bot logged in, but slash-command sync is not confirmed yet.")
             _emit_log_tail(log_path, emit, start_offset=log_offset)
