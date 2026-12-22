@@ -1,0 +1,468 @@
+"""Discord ops notifications for backend lifecycle events.
+
+Posts compact embeds when the backend starts or stops, when a daily /
+manual pipeline refresh starts or finishes, and when the companion bot
+notices the API is unreachable.
+
+Delivery (first match wins for each configured destination):
+- Incoming webhook: ``DISCORD_WEBHOOK_URL``
+- Bot REST: ``DISCORD_BOT_TOKEN`` plus ``DISCORD_CHANNEL_ID`` and/or
+  ``DISCORD_OPS_USER_ID`` (DM)
+
+Notifications are a no-op when nothing is configured, when
+``DISCORD_OPS_ENABLED=0``, or under the unittest runner unless
+``BTS_DISCORD_OPS_ALLOW_IN_TESTS=1``. Delivery never raises into the
+caller; failures are logged.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import queue
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+LOG = logging.getLogger("discord.ops")
+
+DISCORD_API = "https://discord.com/api/v10"
+USER_AGENT = "BeyondTheStats-OpsBot (https://beyondthestatsapp.com, 1.0)"
+ET = ZoneInfo("America/New_York")
+
+_LEVEL_COLORS = {
+    "info": 0x3498DB,
+    "ok": 0x2ECC71,
+    "warn": 0xF1C40F,
+    "error": 0xE74C3C,
+}
+
+_SEND_TIMEOUT_S = 8.0
+_QUEUE: queue.Queue[Optional[dict[str, Any]]] = queue.Queue()
+_WORKER: Optional[threading.Thread] = None
+_WORKER_LOCK = threading.Lock()
+_ENV_LOADED = False
+
+
+def _truthy(raw: str, default: bool = False) -> bool:
+    text = (raw or "").strip().lower()
+    if not text:
+        return default
+    return text in {"1", "true", "yes", "on"}
+
+
+def _project_dir() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def load_ops_env() -> None:
+    """Load ``Beyond-the-Stats/.env`` or repo-root ``.env`` without overriding existing vars."""
+    global _ENV_LOADED
+    if _ENV_LOADED:
+        return
+    _ENV_LOADED = True
+    candidates = (
+        _project_dir() / ".env",
+        _project_dir().parent / ".env",
+    )
+    try:
+        from dotenv import load_dotenv  # type: ignore
+
+        for candidate in candidates:
+            if candidate.is_file():
+                load_dotenv(candidate, override=False)
+                return
+    except Exception:
+        pass
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            for line in candidate.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip().strip("'\"")
+                if key and key not in os.environ:
+                    os.environ[key] = value
+            return
+        except Exception:
+            LOG.debug("[discord] could not parse %s", candidate, exc_info=True)
+
+
+def _running_under_test_runner() -> bool:
+    try:
+        from shared.paths import running_under_test_runner
+
+        return bool(running_under_test_runner())
+    except Exception:
+        argv0 = os.path.basename(str(sys.argv[0] if sys.argv else ""))
+        return argv0.startswith("test_") and argv0.endswith(".py")
+
+
+def discord_ops_enabled() -> bool:
+    """True when a destination is configured and ops posts are allowed."""
+    load_ops_env()
+    if not _truthy(os.environ.get("DISCORD_OPS_ENABLED", "1"), default=True):
+        return False
+    if _running_under_test_runner() and not _truthy(
+        os.environ.get("BTS_DISCORD_OPS_ALLOW_IN_TESTS", ""), default=False
+    ):
+        return False
+    return bool(_destinations())
+
+
+def discord_ops_configured() -> bool:
+    """True when credentials exist, ignoring the test-runner mute."""
+    load_ops_env()
+    if not _truthy(os.environ.get("DISCORD_OPS_ENABLED", "1"), default=True):
+        return False
+    return bool(_destinations())
+
+
+def _destinations() -> list[tuple[str, str]]:
+    """Return ``(kind, target)`` pairs: webhook URL, channel id, or user id."""
+    dests: list[tuple[str, str]] = []
+    webhook = (os.environ.get("DISCORD_WEBHOOK_URL") or "").strip()
+    token = (os.environ.get("DISCORD_BOT_TOKEN") or "").strip()
+    channel_id = (os.environ.get("DISCORD_CHANNEL_ID") or "").strip()
+    user_id = (os.environ.get("DISCORD_OPS_USER_ID") or "").strip()
+    if webhook:
+        dests.append(("webhook", webhook))
+    if token and channel_id:
+        dests.append(("channel", channel_id))
+    if token and user_id:
+        dests.append(("dm", user_id))
+    return dests
+
+
+def now_et_label() -> str:
+    return datetime.now(ET).strftime("%Y-%m-%d %H:%M:%S ET")
+
+
+def hostname_label() -> str:
+    try:
+        return socket.gethostname() or "unknown-host"
+    except Exception:
+        return "unknown-host"
+
+
+def pipeline_event_label(trigger: str, *, full_retrain: bool = False) -> str:
+    trigger = (trigger or "unknown").strip().lower()
+    if trigger in {"scheduled", "daily"}:
+        return "Daily refresh (full model retrain)" if full_retrain else "Daily refresh"
+    if trigger in {"startup"}:
+        return "Startup pipeline" if full_retrain else "Startup refresh"
+    if trigger in {"api-retrain", "retrain"}:
+        return "Manual retrain"
+    if trigger in {"api", "manual", "website"}:
+        return "Manual refresh" if not full_retrain else "Manual retrain"
+    if trigger == "watcher":
+        return "Fixture watcher refresh"
+    return f"Pipeline ({trigger})"
+
+
+def _truncate(value: Any, limit: int) -> str:
+    text = "" if value is None else str(value)
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)] + "…"
+
+
+def build_ops_payload(
+    *,
+    title: str,
+    description: str = "",
+    level: str = "info",
+    fields: Optional[dict[str, Any]] = None,
+    event: str = "",
+) -> dict[str, Any]:
+    """Build a Discord webhook / channel message body with one embed."""
+    embed_fields = []
+    for name, value in (fields or {}).items():
+        if value is None or value == "":
+            continue
+        embed_fields.append(
+            {
+                "name": _truncate(name, 256),
+                "value": _truncate(value, 1024),
+                "inline": True,
+            }
+        )
+    embed: dict[str, Any] = {
+        "title": _truncate(title, 256),
+        "color": _LEVEL_COLORS.get(level, _LEVEL_COLORS["info"]),
+        "timestamp": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "footer": {"text": _truncate(f"Beyond the Stats · {hostname_label()}", 2048)},
+    }
+    if description:
+        embed["description"] = _truncate(description, 4096)
+    if embed_fields:
+        embed["fields"] = embed_fields[:25]
+    payload: dict[str, Any] = {"embeds": [embed]}
+    if event:
+        payload["content"] = ""
+    return payload
+
+
+def _http_json(
+    method: str,
+    url: str,
+    *,
+    payload: Optional[dict[str, Any]] = None,
+    headers: Optional[dict[str, str]] = None,
+    timeout: float = _SEND_TIMEOUT_S,
+) -> tuple[int, Any]:
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    req_headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json",
+    }
+    if body is not None:
+        req_headers["Content-Type"] = "application/json"
+    if headers:
+        req_headers.update(headers)
+    request = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+            parsed: Any = None
+            if raw:
+                try:
+                    parsed = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    parsed = raw.decode("utf-8", errors="replace")
+            return int(response.status), parsed
+    except urllib.error.HTTPError as exc:
+        raw = b""
+        try:
+            raw = exc.read()
+        except Exception:
+            pass
+        parsed = None
+        if raw:
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except Exception:
+                parsed = raw.decode("utf-8", errors="replace")
+        return int(exc.code), parsed
+
+
+def _bot_headers() -> dict[str, str]:
+    token = (os.environ.get("DISCORD_BOT_TOKEN") or "").strip()
+    return {"Authorization": f"Bot {token}"}
+
+
+def _open_dm_channel(user_id: str) -> Optional[str]:
+    status, data = _http_json(
+        "POST",
+        f"{DISCORD_API}/users/@me/channels",
+        payload={"recipient_id": str(user_id)},
+        headers=_bot_headers(),
+    )
+    if status >= 300 or not isinstance(data, dict):
+        LOG.warning("[discord] could not open DM channel status=%s", status)
+        return None
+    channel_id = str(data.get("id") or "").strip()
+    return channel_id or None
+
+
+def _deliver(payload: dict[str, Any]) -> bool:
+    load_ops_env()
+    ok_any = False
+    token = (os.environ.get("DISCORD_BOT_TOKEN") or "").strip()
+    for kind, target in _destinations():
+        try:
+            if kind == "webhook":
+                status, _ = _http_json("POST", target, payload=payload)
+            elif kind == "channel":
+                status, _ = _http_json(
+                    "POST",
+                    f"{DISCORD_API}/channels/{target}/messages",
+                    payload=payload,
+                    headers=_bot_headers() if token else None,
+                )
+            elif kind == "dm":
+                channel_id = _open_dm_channel(target)
+                if not channel_id:
+                    continue
+                status, _ = _http_json(
+                    "POST",
+                    f"{DISCORD_API}/channels/{channel_id}/messages",
+                    payload=payload,
+                    headers=_bot_headers(),
+                )
+            else:
+                continue
+            if 200 <= status < 300:
+                ok_any = True
+            else:
+                LOG.warning("[discord] post failed kind=%s status=%s", kind, status)
+        except Exception:
+            LOG.exception("[discord] post failed kind=%s", kind)
+    return ok_any
+
+
+def _ensure_worker() -> None:
+    global _WORKER
+    with _WORKER_LOCK:
+        if _WORKER is not None and _WORKER.is_alive():
+            return
+        worker = threading.Thread(target=_worker_loop, name="discord-ops", daemon=True)
+        _WORKER = worker
+        worker.start()
+
+
+def _worker_loop() -> None:
+    while True:
+        item = _QUEUE.get()
+        try:
+            if item is None:
+                return
+            payload = item.get("payload") or {}
+            done = item.get("done")
+            try:
+                _deliver(payload)
+            finally:
+                if isinstance(done, threading.Event):
+                    done.set()
+        except Exception:
+            LOG.exception("[discord] worker failed")
+        finally:
+            _QUEUE.task_done()
+
+
+def notify_ops_event(
+    event: str,
+    title: str,
+    *,
+    description: str = "",
+    level: str = "info",
+    fields: Optional[dict[str, Any]] = None,
+    wait: bool = False,
+) -> bool:
+    """Queue (or immediately send) one ops notification. Never raises."""
+    try:
+        if not discord_ops_enabled():
+            return False
+        payload = build_ops_payload(
+            title=title,
+            description=description,
+            level=level,
+            fields=fields,
+            event=event,
+        )
+        if wait:
+            return _deliver(payload)
+        done = threading.Event()
+        _ensure_worker()
+        _QUEUE.put({"payload": payload, "done": done})
+        return True
+    except Exception:
+        LOG.exception("[discord] notify_ops_event failed event=%s", event)
+        return False
+
+
+def flush_ops_notifications(timeout_s: float = 8.0) -> None:
+    """Wait until queued posts finish (used on shutdown)."""
+    deadline = time.monotonic() + max(0.1, timeout_s)
+    while time.monotonic() < deadline:
+        if _QUEUE.unfinished_tasks == 0:
+            return
+        time.sleep(0.05)
+
+
+def fetch_backend_snapshot(api_base: str, timeout_s: float = 4.0) -> dict[str, Any]:
+    """Read public health / refresh endpoints from the local backend."""
+    base = (api_base or "http://127.0.0.1:8000").rstrip("/")
+    snapshot: dict[str, Any] = {
+        "ok": False,
+        "api_base": base,
+        "health": None,
+        "last_refresh_utc": None,
+        "pipeline": None,
+        "error": None,
+    }
+    try:
+        status, health = _http_json("GET", f"{base}/api/health", timeout=timeout_s)
+        snapshot["health"] = health if isinstance(health, dict) else {"status_code": status}
+        if status >= 300 or not (isinstance(health, dict) and health.get("ok")):
+            snapshot["error"] = f"health HTTP {status}"
+            return snapshot
+        snapshot["ok"] = True
+        snapshot["last_refresh_utc"] = health.get("last_refresh_utc")
+    except Exception as exc:
+        snapshot["error"] = str(exc)
+        return snapshot
+    try:
+        status, pipeline = _http_json("GET", f"{base}/api/pipeline/status", timeout=timeout_s)
+        if status < 300 and isinstance(pipeline, dict):
+            snapshot["pipeline"] = pipeline
+            snapshot["last_refresh_utc"] = pipeline.get("last_refresh_utc") or snapshot["last_refresh_utc"]
+    except Exception:
+        pass
+    return snapshot
+
+
+def format_status_message(snapshot: dict[str, Any]) -> str:
+    if not snapshot.get("ok"):
+        err = snapshot.get("error") or "unreachable"
+        return f"Backend unreachable ({err})."
+    health = snapshot.get("health") or {}
+    pipeline = snapshot.get("pipeline") or {}
+    failed = pipeline.get("failed_steps") or []
+    backend = pipeline.get("backend") or {}
+    lines = [
+        f"Backend **{health.get('status') or 'healthy'}**",
+        f"Last refresh: `{snapshot.get('last_refresh_utc') or 'unknown'}`",
+    ]
+    if backend:
+        trigger = backend.get("trigger") or "unknown"
+        ok = backend.get("ok")
+        rc = backend.get("return_code")
+        lines.append(f"Last pipeline: trigger=`{trigger}` ok=`{ok}` rc=`{rc}`")
+    if failed:
+        preview = ", ".join(str(step) for step in failed[:8])
+        extra = "" if len(failed) <= 8 else f" (+{len(failed) - 8} more)"
+        lines.append(f"Failed steps: {preview}{extra}")
+    poller = health.get("poller")
+    if isinstance(poller, dict) and poller:
+        running = poller.get("running")
+        if running is not None:
+            lines.append(f"Live poller running: `{running}`")
+    return "\n".join(lines)
+
+
+class BackendHealthWatch:
+    """Turn successive health probes into down / recovered events."""
+
+    def __init__(self, fail_threshold: int = 2, recover_threshold: int = 1) -> None:
+        self.fail_threshold = max(1, int(fail_threshold))
+        self.recover_threshold = max(1, int(recover_threshold))
+        self._fails = 0
+        self._oks = 0
+        self._down = False
+
+    def observe(self, healthy: bool) -> Optional[str]:
+        if healthy:
+            self._fails = 0
+            self._oks += 1
+            if self._down and self._oks >= self.recover_threshold:
+                self._down = False
+                return "backend_recovered"
+            return None
+        self._oks = 0
+        self._fails += 1
+        if not self._down and self._fails >= self.fail_threshold:
+            self._down = True
+            return "backend_unreachable"
+        return None

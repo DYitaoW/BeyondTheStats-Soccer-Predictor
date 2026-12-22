@@ -89,6 +89,13 @@ def api_test_env():
             "PORT": os.environ.get("PORT", "5000"),
             "HOST": os.environ.get("HOST", "0.0.0.0"),
         },
+        "discord_ops": {
+            "enabled": bool(getattr(config, "DISCORD_OPS_ENABLED", True)),
+            "webhook": "set" if getattr(config, "DISCORD_WEBHOOK_URL", "") else "unset",
+            "bot_token": "set" if getattr(config, "DISCORD_BOT_TOKEN", "") else "unset",
+            "channel_id": "set" if getattr(config, "DISCORD_CHANNEL_ID", "") else "unset",
+            "ops_user_id": "set" if getattr(config, "DISCORD_OPS_USER_ID", "") else "unset",
+        },
     }
     return jsonify(env_report)
 

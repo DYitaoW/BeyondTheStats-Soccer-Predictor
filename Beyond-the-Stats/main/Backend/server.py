@@ -168,6 +168,10 @@ class BackendServer:
         self._scheduler_thread: Optional[threading.Thread] = None
         self._watcher: Optional[FutureGamesWatcher] = None
         self._memory_monitor: Optional[MemoryMonitor] = None
+        self._pipeline_started_monotonic: Optional[float] = None
+        self._pipeline_full_retrain: bool = False
+        self._pipeline_timeout_hit: bool = False
+        self._pipeline_kill_reason: Optional[str] = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -181,6 +185,17 @@ class BackendServer:
         memory monitor all run in daemon background threads instead.
         """
         self._log_banner()
+        self._notify_ops(
+            "backend_started",
+            "Backend started",
+            description="The persistent backend process is up. This also fires after a reboot or launchd restart.",
+            level="ok",
+            fields={
+                "Host": f"{self.config.host}:{self.config.port}",
+                "Refresh": f"{self.config.daily_refresh_hour:02d}:{self.config.daily_refresh_minute:02d} {self.config.daily_refresh_tz}",
+                "Run on start": str(self.config.run_on_start),
+            },
+        )
 
         # All non-Flask services run in background daemon threads.
         self._start_memory_monitor()
@@ -372,6 +387,18 @@ class BackendServer:
                 )
             except Exception:
                 pass
+            self._pipeline_kill_reason = "memory_limit"
+            self._notify_ops(
+                "memory_limit",
+                "Memory limit reached",
+                description="The process group exceeded the RAM budget. The pipeline was stopped.",
+                level="error",
+                fields={
+                    "RSS MB": f"{reading.rss_mb:.1f}",
+                    "Limit MB": f"{reading.limit_mb:.1f}",
+                    "Used": f"{reading.utilization_pct:.1f}%",
+                },
+            )
             self._kill_pipeline_blocking()
             # Ensure the reader/reaper path can finish; if the proc is already
             # gone, unlock so the next scheduled run is not blocked.
@@ -452,6 +479,13 @@ class BackendServer:
                 )
         if skip_reason:
             LOG.error("[pipeline] %s -- skipping trigger=%s", skip_reason, trigger)
+            self._notify_ops(
+                "pipeline_skipped",
+                "Pipeline skipped",
+                description=skip_reason,
+                level="warn",
+                fields={"Trigger": trigger, "Full retrain": str(full_retrain)},
+            )
             self._release_lock()
             return False
 
@@ -506,11 +540,36 @@ class BackendServer:
                 popen_kwargs["preexec_fn"] = lambda: os.nice(nice_val)
             proc = subprocess.Popen(cmd, **popen_kwargs)
             proc._bts_trigger = trigger  # type: ignore[attr-defined]
+            proc._bts_full_retrain = full_retrain  # type: ignore[attr-defined]
             self._pipeline_proc = proc
+            self._pipeline_started_monotonic = time.monotonic()
+            self._pipeline_full_retrain = full_retrain
+            self._pipeline_timeout_hit = False
+            self._pipeline_kill_reason = None
             self._tee_pipeline_output()
+            from shared.discord_ops import pipeline_event_label
+
+            self._notify_ops(
+                "pipeline_started",
+                f"{pipeline_event_label(trigger, full_retrain=full_retrain)} started",
+                description="The data pipeline is running. A second message will follow when it finishes.",
+                level="info",
+                fields={
+                    "Trigger": trigger,
+                    "Full retrain": str(full_retrain),
+                    "PID": str(proc.pid),
+                },
+            )
             return True
-        except Exception:
+        except Exception as exc:
             LOG.exception("[pipeline] failed to start")
+            self._notify_ops(
+                "pipeline_failed_to_start",
+                "Pipeline failed to start",
+                description=str(exc),
+                level="error",
+                fields={"Trigger": trigger, "Full retrain": str(full_retrain)},
+            )
             self._pipeline_proc = None
             self._release_lock()
             return False
@@ -603,6 +662,9 @@ class BackendServer:
 
     def _pipeline_done(self, proc: subprocess.Popen) -> None:
         """Finalize a finished pipeline subprocess and always release the lock."""
+        if getattr(proc, "_bts_finalized", False):
+            return
+        proc._bts_finalized = True  # type: ignore[attr-defined]
         try:
             rc = proc.returncode
             self._last_run = datetime.now()
@@ -640,6 +702,7 @@ class BackendServer:
                 website_app._invalidate_prediction_caches(reload_contexts=True)
             except Exception:
                 pass
+            self._notify_pipeline_finished(proc)
         finally:
             # Always unlock so a crash during status/cache updates cannot
             # permanently block scheduled runs.
@@ -740,6 +803,7 @@ class BackendServer:
             "--window-days",
             str(self.config.watcher_window_days),
         ]
+        failed_steps: list[str] = []
         try:
             for cmd in (cmd_global, cmd_mls, cmd_extra):
                 LOG.info("[watcher] %s", " ".join(str(c) for c in cmd))
@@ -748,11 +812,27 @@ class BackendServer:
                 )
                 if proc.returncode != 0:
                     LOG.warning("[watcher] step %s exited with %d", cmd[-2], proc.returncode)
+                    failed_steps.append(f"{Path(str(cmd[-2])).name} rc={proc.returncode}")
             # Settle live results so newly-completed matches move into the
             # accuracy history and the website's "settled" counts update.
             settle_cmd = [sys.executable, str(LIVE_RESULTS_UPDATER)]
             LOG.info("[watcher] %s", " ".join(str(c) for c in settle_cmd))
-            subprocess.run(settle_cmd, cwd=str(PROJECT_ROOT), stdout=log_fh, stderr=subprocess.STDOUT)
+            settle_proc = subprocess.run(
+                settle_cmd, cwd=str(PROJECT_ROOT), stdout=log_fh, stderr=subprocess.STDOUT
+            )
+            if settle_proc.returncode != 0:
+                failed_steps.append(f"{Path(str(LIVE_RESULTS_UPDATER)).name} rc={settle_proc.returncode}")
+            if failed_steps:
+                self._notify_ops(
+                    "watcher_failed",
+                    "Fixture watcher refresh failed",
+                    description="A light upcoming-matchweek refresh exited with an error.",
+                    level="error",
+                    fields={
+                        "Changed": str(changed_path) if changed_path else "unknown",
+                        "Failed steps": ", ".join(failed_steps),
+                    },
+                )
         finally:
             log_fh.close()
 
@@ -800,6 +880,13 @@ class BackendServer:
             pipeline_enabled = os.environ.get("PIPELINE_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
             if not pipeline_enabled:
                 LOG.warning("[scheduler] PIPELINE_ENABLED=0 — skipping scheduled pipeline run")
+                self._notify_ops(
+                    "pipeline_skipped",
+                    "Scheduled refresh skipped",
+                    description="PIPELINE_ENABLED=0, so the daily refresh did not run.",
+                    level="warn",
+                    fields={"Trigger": "scheduled"},
+                )
                 continue
             self._run_pipeline_in_background(trigger="scheduled", full_retrain=is_model_day, wait_for_lock=True)
             # Wait for completion (or up to timeout) so we don't fire
@@ -824,6 +911,8 @@ class BackendServer:
             self._stop.wait(timeout=15.0)
         if proc.poll() is None:
             LOG.error("[pipeline] hit %.0fs timeout -- terminating", timeout_s)
+            self._pipeline_timeout_hit = True
+            self._pipeline_kill_reason = "timeout"
             self._kill_pipeline_blocking()
         self._reap_pipeline()
 
@@ -833,6 +922,13 @@ class BackendServer:
 
     def _shutdown(self) -> None:
         LOG.info("[backend] shutting down")
+        self._notify_ops(
+            "backend_stopped",
+            "Backend stopped",
+            description="The persistent backend process is shutting down.",
+            level="warn",
+            wait=True,
+        )
         self._stop.set()
         if self._watcher is not None:
             self._watcher.stop()
@@ -842,6 +938,100 @@ class BackendServer:
         if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
             self._scheduler_thread.join(timeout=5.0)
         LOG.info("[backend] shutdown complete")
+
+    def _notify_ops(
+        self,
+        event: str,
+        title: str,
+        *,
+        description: str = "",
+        level: str = "info",
+        fields: Optional[dict] = None,
+        wait: bool = False,
+    ) -> None:
+        """Best-effort Discord ops post. Never raises into lifecycle code."""
+        try:
+            from shared.discord_ops import notify_ops_event
+
+            notify_ops_event(
+                event,
+                title,
+                description=description,
+                level=level,
+                fields=fields,
+                wait=wait,
+            )
+        except Exception:
+            LOG.exception("[discord] ops notify failed event=%s", event)
+
+    def _failed_pipeline_steps(self) -> list[str]:
+        try:
+            status_path = _paths.PIPELINE_STATUS_FILE
+            if not status_path.is_file():
+                return []
+            payload = json.loads(status_path.read_text(encoding="utf-8"))
+            failed = payload.get("failed_steps")
+            if isinstance(failed, list):
+                return [str(step) for step in failed if step]
+            steps = payload.get("steps") or {}
+            return [str(name) for name, ok in steps.items() if not ok]
+        except Exception:
+            return []
+
+    def _notify_pipeline_finished(self, proc: subprocess.Popen) -> None:
+        try:
+            trigger = str(getattr(proc, "_bts_trigger", "unknown") or "unknown")
+            full_retrain = bool(getattr(proc, "_bts_full_retrain", self._pipeline_full_retrain))
+            rc = proc.returncode
+            ok = rc == 0 and not self._pipeline_timeout_hit
+            duration_s = None
+            if self._pipeline_started_monotonic is not None:
+                duration_s = max(0.0, time.monotonic() - self._pipeline_started_monotonic)
+            from shared.discord_ops import pipeline_event_label
+
+            label = pipeline_event_label(trigger, full_retrain=full_retrain)
+            if self._pipeline_timeout_hit:
+                title = f"{label} timed out"
+                level = "error"
+                description = "The pipeline exceeded its time budget and was stopped."
+            elif self._pipeline_kill_reason == "memory_limit":
+                title = f"{label} stopped"
+                level = "error"
+                description = "The pipeline was stopped because the process group hit the memory limit."
+            elif ok:
+                title = f"{label} finished"
+                level = "ok"
+                description = "The pipeline completed successfully."
+            else:
+                title = f"{label} failed"
+                level = "error"
+                description = "The pipeline exited with a non-zero status."
+            failed = self._failed_pipeline_steps()
+            fields = {
+                "Trigger": trigger,
+                "Return code": rc,
+                "Full retrain": str(full_retrain),
+            }
+            if duration_s is not None:
+                fields["Duration"] = f"{duration_s / 60.0:.1f} min"
+            if failed:
+                preview = ", ".join(failed[:8])
+                if len(failed) > 8:
+                    preview += f" (+{len(failed) - 8} more)"
+                fields["Failed steps"] = preview
+            self._notify_ops(
+                "pipeline_finished",
+                title,
+                description=description,
+                level=level,
+                fields=fields,
+            )
+        except Exception:
+            LOG.exception("[discord] pipeline finished notify failed")
+        finally:
+            self._pipeline_started_monotonic = None
+            self._pipeline_timeout_hit = False
+            self._pipeline_kill_reason = None
 
     def _log_banner(self) -> None:
         cfg = self.config
