@@ -1567,8 +1567,10 @@ def _load_usable_projected_table(comp_name: str) -> list[dict]:
     rows = _load_projected_competition_table(comp_name) or []
     if rows and _projected_table_looks_like_completed_prior_season(comp_name, rows):
         return []
-    # Cup table sims that never got pending fixtures land as sim_runs=0/1
-    # live-only placeholders — treat as missing so /api/cup-data rebuilds.
+    # Cup table sims that never got pending fixtures used to land as
+    # sim_runs=0/1 and were discarded, which hid the predicted table even
+    # when the league phase was already complete. Keep a table that has
+    # real results; only drop an empty placeholder.
     if rows:
         try:
             from competition_rules import is_cup_competition
@@ -1576,7 +1578,9 @@ def _load_usable_projected_table(comp_name: str) -> list[dict]:
             if is_cup_competition(comp_name) and all(
                 float(r.get("sim_runs") or 0) <= 1 for r in rows
             ):
-                return []
+                played = any(float(r.get("PlayedReal") or r.get("P") or 0) > 0 for r in rows)
+                if not played:
+                    return []
         except Exception:
             pass
     return rows

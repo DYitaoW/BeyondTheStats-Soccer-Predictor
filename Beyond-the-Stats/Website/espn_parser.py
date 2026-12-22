@@ -508,6 +508,17 @@ def _parse_espn_live_event(event):
         tournament_info = comp_data.get("tournament") or {}
         round_info = comp_data.get("round") or {}
         round_name = str(round_info.get("name", "")) or str(tournament_info.get("round", ""))
+        # UEFA scoreboards omit competitions[].round. The phase lives on
+        # altGameNote ("UEFA Champions League, League Phase") and season.slug
+        # ("league-phase"). Without this, standings see a blank round and drop
+        # every league-phase result.
+        if not str(round_name or "").strip():
+            alt_note = str(comp_data.get("altGameNote") or "").strip()
+            season_slug = str((event.get("season") or {}).get("slug") or "").strip()
+            if alt_note:
+                round_name = alt_note.split(",")[-1].strip() or alt_note
+            elif season_slug:
+                round_name = season_slug.replace("-", " ").replace("_", " ").strip()
         bracket_slot = _to_int(round_info.get("number", round_info.get("position", 0)))
 
         # ── Game statistics ────────────────────────────────

@@ -528,6 +528,11 @@ def _canonical_roster_teams(comp_name: str) -> list[str]:
     except Exception:
         raw_teams = []
 
+    if not raw_teams and base_comp in _UEFA_COMPETITIONS:
+        # league_teams.json still lists last season's UEFA clubs. An empty
+        # roster makes alignment keep the teams that actually played.
+        return []
+
     if not raw_teams:
         predicted = _teams_from_predicted_table(comp_name)
         # Reject predicted rosters that still contain prior-season clubs when
@@ -663,6 +668,9 @@ def _align_standings_to_canonical_roster(standings: dict, comp_name: str) -> dic
                 -int(r.get("Pts") or 0),
                 -int(r.get("GD") or 0),
                 -int(r.get("GF") or 0),
+                # Keep the UEFA league-phase order computed from away goals,
+                # wins, and opponent strength when the primary keys tie.
+                int(r.get("rank") or r.get("position") or 999),
                 str(r.get("team") or ""),
             ),
         )
@@ -1349,6 +1357,52 @@ def _compute_standings_from_history(comp_name, force_recompute=False):
         else:
             hs["D"] += 1; at["D"] += 1; hs["Pts"] += 1; at["Pts"] += 1
 
+    def _rank_uefa_league_phase(table, all_matches):
+        """Rank a UEFA league-phase table with the sporting tie-breakers.
+
+        Points, goal difference, goals scored, away goals, wins, away wins,
+        then opponents' points / goal difference / goals. Disciplinary points
+        and club coefficient are omitted when those feeds are unavailable.
+        """
+        _apply_adjustments_to_table(table, comp_name)
+        away_goals = {team: 0 for team in table}
+        wins = {team: 0 for team in table}
+        away_wins = {team: 0 for team in table}
+        opponents = {team: [] for team in table}
+        for home, away, hg, ag in all_matches or []:
+            if home not in table or away not in table:
+                continue
+            opponents[home].append(away)
+            opponents[away].append(home)
+            away_goals[away] += int(ag)
+            if hg > ag:
+                wins[home] += 1
+            elif ag > hg:
+                wins[away] += 1
+                away_wins[away] += 1
+        opp_pts = {}
+        opp_gd = {}
+        opp_gf = {}
+        for team, opps in opponents.items():
+            opp_pts[team] = sum(int(table[o]["Pts"]) for o in opps if o in table)
+            opp_gd[team] = sum(int(table[o]["GD"]) for o in opps if o in table)
+            opp_gf[team] = sum(int(table[o]["GF"]) for o in opps if o in table)
+        return sorted(
+            table.items(),
+            key=lambda kv: (
+                -int(kv[1]["Pts"]),
+                -int(kv[1]["GD"]),
+                -int(kv[1]["GF"]),
+                -int(away_goals.get(kv[0], 0)),
+                -int(wins.get(kv[0], 0)),
+                -int(away_wins.get(kv[0], 0)),
+                -int(opp_pts.get(kv[0], 0)),
+                -int(opp_gd.get(kv[0], 0)),
+                -int(opp_gf.get(kv[0], 0)),
+                kv[0],
+            ),
+        )
+
     def _rank_table(table, all_matches=None):
         _apply_adjustments_to_table(table, comp_name)
         use_h2h = uses_h2h_tiebreaker(comp_name) and all_matches is not None
@@ -1517,17 +1571,23 @@ def _compute_standings_from_history(comp_name, force_recompute=False):
             )
 
     # ── League-phase format (UCL/UEL/UECL) ──────────────────────
-    is_league_phase = base_comp in _UEFA_COMPETITIONS and not has_groups
+    # ESPN league-phase games often arrive with a blank round, and
+    # classify_match_stage labels them "group". Build the single 36-team
+    # table from every non-knockout result instead of requiring has_groups
+    # to be false (that path used to drop every blank-round game).
+    is_league_phase = base_comp in _UEFA_COMPETITIONS
     is_mls = base_comp == "United States/MLS"
     is_belgian = "belgium" in comp_name.lower() or "belgian" in comp_name.lower()
     is_scottish = "scotland" in comp_name.lower() or "scottish" in comp_name.lower()
     is_liga_mx = base_comp == config.LIGA_MX_COMPETITION
 
     if is_league_phase:
-        # UCL/UEL/UECL league phase: single table with all teams
         teams = set()
         match_records = []
-        phase_games = group_stage_games or comp_games
+        phase_games = [
+            g for g in comp_games
+            if classify_match_stage(g, base_comp, team_to_group) != "knockout"
+        ]
         for g in phase_games:
             ht = str(g.get("home_team", ""))
             at = str(g.get("away_team", ""))
@@ -1545,8 +1605,11 @@ def _compute_standings_from_history(comp_name, force_recompute=False):
             if ht and at:
                 _apply_result(table, ht, at, hs, as_)
                 match_records.append((ht, at, hs, as_))
-        ranked = _rank_table(table, match_records)
-        entries = [{"team": team, "rank": pos, **stats} for pos, (team, stats) in enumerate(ranked, 1)]
+        ranked = _rank_uefa_league_phase(table, match_records)
+        entries = []
+        for pos, (team, stats) in enumerate(ranked, 1):
+            row = {"team": team, "rank": pos, **stats}
+            entries.append(row)
         groups = [{"name": "League Phase", "entries": entries}]
         return _finalize(groups, source="computed")
 
