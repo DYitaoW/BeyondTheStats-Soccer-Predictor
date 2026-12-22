@@ -179,6 +179,15 @@ class NflApiTests(unittest.TestCase):
         self.assertEqual({row["team"] for row in east}, {"BUF", "MIA", "NE", "NYJ"})
         self.assertTrue(all("playoff_pct" in row and "super_bowl_pct" in row for row in east))
         self.assertTrue(payload["playoff_picture"])
+        self.assertIn("real", payload)
+        self.assertIn("projected", payload)
+        self.assertIn("overall", payload["real"])
+        self.assertTrue(payload["playoffs"]["stage_odds"])
+        bills = next(row for row in payload["playoffs"]["stage_odds"] if row["team"] == "BUF")
+        self.assertIn("divisional_pct", bills)
+        self.assertIn("conference_game_pct", bills)
+        self.assertEqual(set(bills["division_position_odds"]), {"1", "2", "3", "4"})
+        self.assertAlmostEqual(sum(bills["division_position_odds"].values()), 1.0, places=3)
 
     def test_train_requires_admin_token(self):
         denied = self.client.post("/api/nfl/train")

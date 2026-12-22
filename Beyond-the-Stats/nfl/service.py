@@ -158,14 +158,50 @@ def features_for_team(games, team_weeks, qb_weeks, injuries, *, team, opponent, 
     return {"team": team, "profile": profile, "qb": qb, "next_game": game or None}
 
 
-def season_tables(*, runs: int = 1500, force: bool = False) -> dict:
-    key = (str(nfl_store_file()), str(nfl_model_file()), int(runs), _fingerprint())
+def season_tables(*, runs: int | None = 1500, force: bool = False) -> dict:
+    fingerprint = _fingerprint()
+    season = ingest.current_nfl_season()
+    requested_runs = None if runs is None else int(runs)
+    key = (str(nfl_store_file()), str(nfl_model_file()), requested_runs or 0, fingerprint)
     if not force and key in _TABLE_CACHE:
         return _TABLE_CACHE[key]
-    payload = build_tables(runs=runs)
+    if not force:
+        conn = store.connect()
+        try:
+            if requested_runs is None:
+                stored = store.load_latest_table_snapshot(conn, season=season, fingerprint=fingerprint)
+            else:
+                stored = store.load_table_snapshot(
+                    conn, season=season, runs=requested_runs, fingerprint=fingerprint
+                )
+        finally:
+            conn.close()
+        if stored is not None:
+            _TABLE_CACHE.clear()
+            _TABLE_CACHE[key] = stored
+            return stored
+    payload = build_tables(runs=requested_runs or 400)
+    conn = store.connect()
+    try:
+        store.save_table_snapshot(
+            conn,
+            season=int(payload.get("season") or season),
+            runs=int(payload.get("simulation_runs") or requested_runs or 400),
+            fingerprint=fingerprint,
+            created_at=_utc_now(),
+            payload=payload,
+        )
+    finally:
+        conn.close()
     _TABLE_CACHE.clear()
     _TABLE_CACHE[key] = payload
     return payload
+
+
+def _utc_now() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _fingerprint() -> str:
@@ -173,7 +209,7 @@ def _fingerprint() -> str:
     stamp = str(model_path.stat().st_mtime_ns) if model_path.is_file() else "missing"
     conn = store.connect()
     try:
-        return model.data_fingerprint(conn) + ":" + stamp
+        return "tables-v2:" + model.data_fingerprint(conn) + ":" + stamp
     finally:
         conn.close()
 

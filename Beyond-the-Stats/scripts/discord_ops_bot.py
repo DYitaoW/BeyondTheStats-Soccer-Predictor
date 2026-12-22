@@ -457,7 +457,7 @@ def _format_nfl_team(api_base: str, team: str) -> str:
 def _format_nfl_tables(api_base: str, conference: str = "", division: str = "", playoffs_only: bool = False) -> str:
     from urllib.parse import urlencode
 
-    query = {"runs": "800"}
+    query = {}
     if conference:
         query["conference"] = conference
     if division:

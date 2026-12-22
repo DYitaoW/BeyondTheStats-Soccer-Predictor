@@ -1,14 +1,26 @@
-"""Current NFL standings and a simple playoff simulation."""
+"""Current NFL standings, projected tables, and playoff simulation."""
 from __future__ import annotations
 
+import json
 import random
 from collections import defaultdict
 
 from nfl import ingest, store
 from nfl.teams import TEAMS, team_info
+from nfl.tiebreakers import StandingsBook, seed_conference, win_pct
 
 _DIVISIONS = ("East", "North", "South", "West")
 _CONFERENCES = ("AFC", "NFC")
+_STAGE_KEYS = (
+    "division_pct",
+    "playoff_pct",
+    "bye_pct",
+    "wild_card_pct",
+    "divisional_pct",
+    "conference_game_pct",
+    "conference_pct",
+    "super_bowl_pct",
+)
 
 
 def build_tables(*, runs: int = 1500, seed: int = 2026) -> dict:
@@ -28,79 +40,72 @@ def build_tables(*, runs: int = 1500, seed: int = 2026) -> dict:
                 (season,),
             )
         ]
+        touchdowns = _load_game_touchdowns(conn, season)
     finally:
         conn.close()
 
-    records = _empty_records()
-    remaining = []
-    for game in games:
-        if game["home_score"] is None or game["away_score"] is None:
-            remaining.append(game)
-            continue
-        _apply_result(records, game["home_team"], game["away_team"], game["home_score"], game["away_score"])
-
+    completed = [game for game in games if _played(game)]
+    remaining = [game for game in games if not _played(game)]
+    book = StandingsBook(completed, touchdowns)
     predictor = _Predictor()
     remaining_probs = [
         (game, predictor.home_win_prob(game["home_team"], game["away_team"], game))
         for game in remaining
     ]
-    odds = _simulate(records, remaining_probs, predictor, runs=max(1, int(runs)), seed=seed)
-    conferences = {}
-    for conference in _CONFERENCES:
-        divisions = {}
-        conference_rows = []
-        for division in _DIVISIONS:
-            rows = [
-                _row(team, records[team], odds[team])
-                for team, info in TEAMS.items()
-                if info[1] == conference and info[2] == division
-            ]
-            rows.sort(key=_standing_key)
-            for index, row in enumerate(rows, start=1):
-                row["division_rank"] = index
-            divisions[division] = rows
-            conference_rows.extend(rows)
-        conference_rows.sort(key=_standing_key)
-        for index, row in enumerate(conference_rows, start=1):
-            row["conference_rank"] = index
-        conferences[conference] = {"divisions": divisions, "table": conference_rows}
-
-    playoffs = []
-    for conference in _CONFERENCES:
-        seeds = _seed_conference(records, conference)
-        playoffs.append(
-            {
-                "conference": conference,
-                "seeds": [
-                    {
-                        "seed": index,
-                        "team": team,
-                        "name": TEAMS[team][0],
-                        "division_winner": index <= 4,
-                    }
-                    for index, team in enumerate(seeds, start=1)
-                ],
-            }
-        )
+    simulation = _simulate(
+        completed,
+        remaining_probs,
+        predictor,
+        touchdowns,
+        runs=max(1, int(runs)),
+        seed=seed,
+    )
+    real = _grouped_tables(book, simulation["odds"], rng=None)
+    projected = _projected_tables(simulation)
+    playoffs = _playoff_payload(book, real, simulation)
 
     return {
         "ok": True,
         "season": season,
         "simulation_runs": max(1, int(runs)),
         "remaining_games": len(remaining),
-        "note": "Remaining regular-season games use the current model probability and are not re-featured after each simulated result.",
-        "conferences": conferences,
-        "playoff_picture": playoffs,
-        "playoff_odds": [
-            {
-                "team": team,
-                "name": TEAMS[team][0],
-                "conference": TEAMS[team][1],
-                "division": TEAMS[team][2],
-                **odds[team],
-            }
-            for team in sorted(TEAMS, key=lambda abbr: (-odds[abbr]["super_bowl_pct"], -odds[abbr]["playoff_pct"], abbr))
-        ],
+        "tiebreakers": "NFL division and conference procedures",
+        "note": (
+            "Real tables use completed regular-season games and official NFL tiebreakers. "
+            "Projected tables and playoff odds come from simulating the remaining games. "
+            "super_bowl_pct is the chance to win the Super Bowl; conference_pct is the chance to reach it."
+        ),
+        "real": real,
+        "projected": projected,
+        "odds": {
+            "overall": projected["overall"],
+            "conferences": {
+                conference: projected["conferences"][conference]["table"]
+                for conference in _CONFERENCES
+            },
+            "divisions": {
+                f"{conference} {division}": projected["conferences"][conference]["divisions"][division]
+                for conference in _CONFERENCES
+                for division in _DIVISIONS
+            },
+        },
+        "playoffs": playoffs,
+        "conferences": real["conferences"],
+        "overall": real["overall"],
+        "playoff_picture": playoffs["real_seeds"],
+        "playoff_odds": sorted(
+            (
+                {
+                    "team": team,
+                    "name": TEAMS[team][0],
+                    "conference": TEAMS[team][1],
+                    "division": TEAMS[team][2],
+                    **simulation["odds"][team],
+                }
+                for team in TEAMS
+            ),
+            key=lambda row: (-row["super_bowl_pct"], -row["playoff_pct"], row["team"]),
+        ),
     }
 
 
@@ -124,7 +129,7 @@ class _Predictor:
             self._injuries = store.load_injury_index(conn)
         finally:
             conn.close()
-        self._cache: dict[tuple[str, str], float] = {}
+        self._cache: dict[tuple[str, str, str], float] = {}
 
     def home_win_prob(self, home: str, away: str, game: dict | None = None) -> float:
         key = (home, away, str((game or {}).get("game_id") or ""))
@@ -154,125 +159,326 @@ class _Predictor:
         return self._cache[key]
 
 
-def _empty_records() -> dict:
+def _grouped_tables(book: StandingsBook, odds: dict, rng: random.Random | None) -> dict:
+    conferences = {}
+    overall = []
+    for conference in _CONFERENCES:
+        seeded = seed_conference(book, conference, rng)
+        divisions = {}
+        for division, order in seeded["divisions"].items():
+            rows = []
+            for index, team in enumerate(order, start=1):
+                row = _team_row(team, book, odds[team])
+                row["division_rank"] = index
+                rows.append(row)
+            divisions[division] = rows
+        division_rank = {
+            team: index
+            for order in seeded["divisions"].values()
+            for index, team in enumerate(order, start=1)
+        }
+        table = []
+        for index, team in enumerate(seeded["table"], start=1):
+            row = _team_row(team, book, odds[team])
+            row["division_rank"] = division_rank[team]
+            row["conference_rank"] = index
+            row["playoff_seed"] = index if index <= 7 else None
+            table.append(row)
+        conferences[conference] = {"divisions": divisions, "table": table}
+        overall.extend(table)
+    overall.sort(key=lambda row: (-row["pct"], -row["diff"], -row["pf"], row["team"]))
+    for index, row in enumerate(overall, start=1):
+        row["overall_rank"] = index
+    return {"overall": overall, "conferences": conferences, "rank_basis": "win percentage, then point differential"}
+
+
+def _projected_tables(simulation: dict) -> dict:
+    odds = simulation["odds"]
+    expected = simulation["expected"]
+    conferences = {}
+    overall = []
+    for conference in _CONFERENCES:
+        divisions = {}
+        table = []
+        for division in _DIVISIONS:
+            rows = []
+            for team, info in TEAMS.items():
+                if info[1] != conference or info[2] != division:
+                    continue
+                rows.append(_projected_row(team, expected[team], odds[team]))
+            rows.sort(key=lambda row: (-row["division_pct"], -row["expected_wins"], row["team"]))
+            for index, row in enumerate(rows, start=1):
+                row["division_rank"] = index
+            divisions[division] = rows
+            table.extend(rows)
+        table.sort(key=lambda row: (-row["playoff_pct"], -row["division_pct"], -row["expected_wins"], row["team"]))
+        for index, row in enumerate(table, start=1):
+            row["conference_rank"] = index
+        conferences[conference] = {"divisions": divisions, "table": table}
+        overall.extend(table)
+    overall.sort(key=lambda row: (-row["super_bowl_pct"], -row["playoff_pct"], -row["expected_wins"], row["team"]))
+    for index, row in enumerate(overall, start=1):
+        row["overall_rank"] = index
+    return {"overall": overall, "conferences": conferences}
+
+
+def _playoff_payload(book: StandingsBook, real: dict, simulation: dict) -> dict:
+    real_seeds = []
+    projected_seeds = []
+    for conference in _CONFERENCES:
+        real_seeds.append(
+            {
+                "conference": conference,
+                "seeds": [
+                    {
+                        "seed": row["playoff_seed"],
+                        "team": row["team"],
+                        "name": row["name"],
+                        "division_winner": row["division_rank"] == 1,
+                    }
+                    for row in real["conferences"][conference]["table"]
+                    if row.get("playoff_seed")
+                ],
+            }
+        )
+        projected_seeds.append(
+            {
+                "conference": conference,
+                "seeds": _most_likely_seeds(conference, simulation["odds"]),
+                "bracket": _projected_bracket(conference, simulation["odds"]),
+            }
+        )
+    winners = {
+        "afc": _leader(simulation["odds"], "conference_pct", conference="AFC"),
+        "nfc": _leader(simulation["odds"], "conference_pct", conference="NFC"),
+        "super_bowl": _leader(simulation["odds"], "super_bowl_pct"),
+    }
     return {
-        team: {"w": 0, "l": 0, "t": 0, "pf": 0, "pa": 0}
-        for team in TEAMS
+        "real_seeds": real_seeds,
+        "projected_seeds": projected_seeds,
+        "stage_odds": [
+            {
+                "team": team,
+                "name": TEAMS[team][0],
+                "conference": TEAMS[team][1],
+                "division": TEAMS[team][2],
+                **{key: simulation["odds"][team][key] for key in _STAGE_KEYS},
+                "division_position_odds": simulation["odds"][team]["division_position_odds"],
+                "playoff_seed_odds": simulation["odds"][team]["playoff_seed_odds"],
+            }
+            for team in TEAMS
+        ],
+        "winners": winners,
     }
 
 
-def _apply_result(records: dict, home: str, away: str, home_score: int, away_score: int) -> None:
-    records[home]["pf"] += int(home_score)
-    records[home]["pa"] += int(away_score)
-    records[away]["pf"] += int(away_score)
-    records[away]["pa"] += int(home_score)
-    if home_score > away_score:
-        records[home]["w"] += 1
-        records[away]["l"] += 1
-    elif away_score > home_score:
-        records[away]["w"] += 1
-        records[home]["l"] += 1
-    else:
-        records[home]["t"] += 1
-        records[away]["t"] += 1
+def _most_likely_seeds(conference: str, odds: dict) -> list[dict]:
+    claimed = set()
+    seeds = []
+    for seed in range(1, 8):
+        candidates = [
+            team
+            for team, info in TEAMS.items()
+            if info[1] == conference and team not in claimed
+        ]
+        team = max(candidates, key=lambda abbr: (odds[abbr]["playoff_seed_odds"].get(str(seed), 0.0), abbr))
+        claimed.add(team)
+        seeds.append(
+            {
+                "seed": seed,
+                "team": team,
+                "name": TEAMS[team][0],
+                "seed_pct": odds[team]["playoff_seed_odds"].get(str(seed), 0.0),
+                "division_winner": seed <= 4,
+            }
+        )
+    return seeds
 
 
-def _pct(record: dict) -> float:
-    games = record["w"] + record["l"] + record["t"]
-    if games <= 0:
-        return 0.0
-    return (record["w"] + 0.5 * record["t"]) / games
+def _projected_bracket(conference: str, odds: dict) -> list[dict]:
+    seeds = _most_likely_seeds(conference, odds)
+    by_seed = {row["seed"]: row for row in seeds}
+    games = []
+    for home_seed, away_seed in ((2, 7), (3, 6), (4, 5)):
+        home = by_seed[home_seed]
+        away = by_seed[away_seed]
+        games.append(
+            {
+                "round": "wild_card",
+                "home_seed": home_seed,
+                "away_seed": away_seed,
+                "home_team": home["team"],
+                "away_team": away["team"],
+                "home_advance_pct": home["seed_pct"],
+                "away_advance_pct": away["seed_pct"],
+            }
+        )
+    games.append({"round": "bye", "seed": 1, "team": by_seed[1]["team"], "seed_pct": by_seed[1]["seed_pct"]})
+    return games
 
 
-def _standing_key(row: dict) -> tuple:
-    return (-row["pct"], -row["diff"], -row["pf"], row["team"])
+def _leader(odds: dict, key: str, conference: str | None = None) -> dict:
+    teams = [team for team, info in TEAMS.items() if conference is None or info[1] == conference]
+    team = max(teams, key=lambda abbr: (odds[abbr][key], abbr))
+    return {"team": team, "name": TEAMS[team][0], "pct": odds[team][key]}
 
 
-def _row(team: str, record: dict, odds: dict) -> dict:
+def _team_row(team: str, book: StandingsBook, odds: dict) -> dict:
     info = team_info(team)
-    games = record["w"] + record["l"] + record["t"]
+    record = book.records[team]
+    conference, division = info["conference"], info["division"]
+    div = book.split_record(team, lambda game, opponent: TEAMS.get(opponent, ("", "", ""))[1:] == (conference, division))
+    conf = book.split_record(team, lambda game, opponent: TEAMS.get(opponent, ("", ""))[1] == conference)
+    home = book.split_record(team, lambda game, opponent: game["home_team"] == team)
+    away = book.split_record(team, lambda game, opponent: game["away_team"] == team)
+    played = record["w"] + record["l"] + record["t"]
     return {
         **info,
         "w": record["w"],
         "l": record["l"],
         "t": record["t"],
-        "played": games,
-        "pct": round(_pct(record), 3),
+        "played": played,
+        "pct": round(win_pct(record["w"], record["l"], record["t"]), 3),
         "pf": record["pf"],
         "pa": record["pa"],
         "diff": record["pf"] - record["pa"],
+        "division_record": _record_text(div),
+        "conference_record": _record_text(conf),
+        "home_record": _record_text(home),
+        "away_record": _record_text(away),
+        "strength_of_victory": round(book.strength_of_victory(team), 3),
+        "strength_of_schedule": round(book.strength_of_schedule(team), 3),
         **odds,
     }
 
 
-def _rank_teams(records: dict, teams: list[str]) -> list[str]:
-    return sorted(
-        teams,
-        key=lambda team: (-_pct(records[team]), -(records[team]["pf"] - records[team]["pa"]), -records[team]["pf"], team),
-    )
-
-
-def _seed_conference(records: dict, conference: str) -> list[str]:
-    winners = []
-    rest = []
-    for division in _DIVISIONS:
-        members = [team for team, info in TEAMS.items() if info[1] == conference and info[2] == division]
-        ordered = _rank_teams(records, members)
-        winners.append(ordered[0])
-        rest.extend(ordered[1:])
-    seeds = _rank_teams(records, winners) + _rank_teams(records, rest)[:3]
-    return seeds
-
-
-def _simulate(base_records, remaining_probs, predictor: _Predictor, *, runs: int, seed: int) -> dict:
-    rng = random.Random(seed)
-    counts = {
-        team: {"playoff_pct": 0, "division_pct": 0, "conference_pct": 0, "super_bowl_pct": 0}
-        for team in TEAMS
+def _projected_row(team: str, expected: dict, odds: dict) -> dict:
+    info = team_info(team)
+    return {
+        **info,
+        "expected_wins": expected["w"],
+        "expected_losses": expected["l"],
+        "expected_ties": expected["t"],
+        "expected_pf": expected["pf"],
+        "expected_pa": expected["pa"],
+        **odds,
     }
+
+
+def _record_text(split: dict) -> str:
+    if split["t"]:
+        return f"{split['w']}-{split['l']}-{split['t']}"
+    return f"{split['w']}-{split['l']}"
+
+
+def _simulate(completed, remaining_probs, predictor: _Predictor, touchdowns, *, runs: int, seed: int) -> dict:
+    rng = random.Random(seed)
+    counts = {team: _empty_counts() for team in TEAMS}
+    expected = {team: {"w": 0.0, "l": 0.0, "t": 0.0, "pf": 0.0, "pa": 0.0} for team in TEAMS}
     for _ in range(runs):
-        records = {team: dict(values) for team, values in base_records.items()}
+        games = [dict(game) for game in completed]
         for game, probability in remaining_probs:
-            if rng.random() < probability:
-                _apply_result(records, game["home_team"], game["away_team"], 1, 0)
-            else:
-                _apply_result(records, game["home_team"], game["away_team"], 0, 1)
+            games.append(_simulate_game(game, probability, rng))
+        book = StandingsBook(games, touchdowns)
+        for team in TEAMS:
+            record = book.records[team]
+            expected[team]["w"] += record["w"]
+            expected[team]["l"] += record["l"]
+            expected[team]["t"] += record["t"]
+            expected[team]["pf"] += record["pf"]
+            expected[team]["pa"] += record["pa"]
         champions = {}
         for conference in _CONFERENCES:
-            seeds = _seed_conference(records, conference)
-            for team, info in TEAMS.items():
-                if info[1] == conference and info[2] and _rank_teams(
-                    records,
-                    [member for member, member_info in TEAMS.items() if member_info[1] == conference and member_info[2] == info[2]],
-                )[0] == team:
-                    counts[team]["division_pct"] += 1
-            for team in seeds:
-                counts[team]["playoff_pct"] += 1
-            champions[conference] = _play_conference(seeds, predictor, rng)
-            counts[champions[conference]]["conference_pct"] += 1
+            seeded = seed_conference(book, conference, rng)
+            for division, order in seeded["divisions"].items():
+                counts[order[0]]["division"] += 1
+                for position, team in enumerate(order, start=1):
+                    counts[team]["division_position"][position] += 1
+            seeds = seeded["seeds"]
+            for seed_no, team in enumerate(seeds, start=1):
+                counts[team]["playoff"] += 1
+                counts[team]["playoff_seed"][seed_no] += 1
+                if seed_no == 1:
+                    counts[team]["bye"] += 1
+                    counts[team]["divisional"] += 1
+                else:
+                    counts[team]["wild_card"] += 1
+            advanced = _play_conference_rounds(seeds, predictor, rng, counts)
+            champions[conference] = advanced
+            counts[advanced]["conference"] += 1
         winner = _play_game(champions["AFC"], champions["NFC"], predictor, rng, neutral=True)
-        counts[winner]["super_bowl_pct"] += 1
+        counts[winner]["super_bowl"] += 1
+    odds = {}
+    for team in TEAMS:
+        row = counts[team]
+        odds[team] = {
+            "division_pct": round(row["division"] / runs, 4),
+            "playoff_pct": round(row["playoff"] / runs, 4),
+            "bye_pct": round(row["bye"] / runs, 4),
+            "wild_card_pct": round(row["wild_card"] / runs, 4),
+            "divisional_pct": round(row["divisional"] / runs, 4),
+            "conference_game_pct": round(row["conference_game"] / runs, 4),
+            "conference_pct": round(row["conference"] / runs, 4),
+            "super_bowl_pct": round(row["super_bowl"] / runs, 4),
+            "division_position_odds": {
+                str(position): round(row["division_position"][position] / runs, 4) for position in range(1, 5)
+            },
+            "playoff_seed_odds": {
+                str(seed_no): round(row["playoff_seed"][seed_no] / runs, 4) for seed_no in range(1, 8)
+            },
+        }
+        for key in ("w", "l", "t", "pf", "pa"):
+            expected[team][key] = round(expected[team][key] / runs, 2)
+    return {"odds": odds, "expected": expected}
+
+
+def _empty_counts() -> dict:
     return {
-        team: {key: round(value / runs, 4) for key, value in values.items()}
-        for team, values in counts.items()
+        "division": 0,
+        "playoff": 0,
+        "bye": 0,
+        "wild_card": 0,
+        "divisional": 0,
+        "conference_game": 0,
+        "conference": 0,
+        "super_bowl": 0,
+        "division_position": defaultdict(int),
+        "playoff_seed": defaultdict(int),
     }
 
 
-def _play_conference(seeds: list[str], predictor: _Predictor, rng: random.Random) -> str:
-    # seeds is 1..7. Seed 1 has a bye.
-    winners = {}
-    winners[2] = _higher_seed_game(seeds, 2, 7, predictor, rng)
-    winners[3] = _higher_seed_game(seeds, 3, 6, predictor, rng)
-    winners[4] = _higher_seed_game(seeds, 4, 5, predictor, rng)
+def _simulate_game(game: dict, probability: float, rng: random.Random) -> dict:
+    simulated = dict(game)
+    home_wins = rng.random() < probability
+    margin = 3 + rng.randrange(0, 15)
+    winner_score = 17 + rng.randrange(0, 14)
+    loser_score = max(0, winner_score - margin)
+    if home_wins:
+        simulated["home_score"] = winner_score
+        simulated["away_score"] = loser_score
+    else:
+        simulated["home_score"] = loser_score
+        simulated["away_score"] = winner_score
+    simulated["simulated"] = True
+    return simulated
+
+
+def _play_conference_rounds(seeds: list[str], predictor: _Predictor, rng: random.Random, counts: dict) -> str:
+    winners = {
+        2: _higher_seed_game(seeds, 2, 7, predictor, rng),
+        3: _higher_seed_game(seeds, 3, 6, predictor, rng),
+        4: _higher_seed_game(seeds, 4, 5, predictor, rng),
+    }
+    for team in winners.values():
+        counts[team]["divisional"] += 1
     remaining = [seeds[0], winners[2], winners[3], winners[4]]
     remaining.sort(key=lambda team: seeds.index(team))
-    top = remaining[0]
-    bottom = remaining[-1]
-    middle = remaining[1:3]
     finalists = [
-        _play_seeded(top, bottom, seeds, predictor, rng),
-        _play_seeded(middle[0], middle[1], seeds, predictor, rng),
+        _play_seeded(remaining[0], remaining[-1], seeds, predictor, rng),
+        _play_seeded(remaining[1], remaining[2], seeds, predictor, rng),
     ]
+    for team in finalists:
+        counts[team]["conference_game"] += 1
     return _play_seeded(finalists[0], finalists[1], seeds, predictor, rng)
 
 
@@ -297,3 +503,32 @@ def _play_game(team_a: str, team_b: str, predictor, rng, *, neutral: bool) -> st
         )
         return team_a if rng.random() < prob_a else team_b
     return team_a if rng.random() < predictor.home_win_prob(team_a, team_b) else team_b
+
+
+def _load_game_touchdowns(conn, season: int) -> dict[tuple[str, str], int]:
+    touchdowns = {}
+    rows = conn.execute(
+        "SELECT game_id, team, payload_json FROM nfl_team_week WHERE season = ?",
+        (season,),
+    )
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except json.JSONDecodeError:
+            payload = {}
+        touchdowns[(str(row["game_id"]), str(row["team"]))] = _touchdown_total(payload)
+    return touchdowns
+
+
+def _touchdown_total(payload: dict) -> int:
+    total = 0
+    for key in ("passing_tds", "rushing_tds", "def_tds", "fumble_recovery_tds", "pt_return_tds", "special_teams_tds"):
+        try:
+            total += int(float(payload.get(key) or 0))
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _played(game: dict) -> bool:
+    return game.get("home_score") is not None and game.get("away_score") is not None

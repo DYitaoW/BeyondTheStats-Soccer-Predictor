@@ -28,7 +28,7 @@ Play-by-play files are not loaded in this first pass. The weekly player file alr
 
 `GET /api/nfl/team?team=BUF` returns that team's offense and defense rates, season ranks, and quarterback status.
 
-`GET /api/nfl/tables` returns AFC and NFC division tables, conference tables, and simulated `playoff_pct`, `division_pct`, `conference_pct`, and `super_bowl_pct`. Optional filters: `conference=AFC|NFC`, `division=East|North|South|West`, `runs=100..5000`.
+`GET /api/nfl/tables` returns display tables for the app and website. `real` is the current standing from completed games, ranked with the official NFL division and conference tiebreakers, and grouped by division, conference, and overall. `projected` is the simulated season table, with expected wins and the same groupings. `playoffs` includes the current seeds, a projected bracket, the most likely conference and Super Bowl winners, and each team's chance to win the division, make the playoffs, earn each playoff seed, and reach the wild card, divisional round, conference championship, and Super Bowl. `conference_pct` is the chance to reach the Super Bowl. `super_bowl_pct` is the chance to win it. The pipeline stores the latest snapshot in `nfl_table_snapshots`. A request without `runs` returns that snapshot. Optional filters: `conference=AFC|NFC`, `division=East|North|South|West`, `runs=100..5000`.
 
 Discord: `/nfl status`, `/nfl matchup`, `/nfl team`, `/nfl tables`, `/nfl playoffs`, and `/nfl train` (ops user only). Prefix form: `!bts nfl matchup BUF MIA`. Restart the bot after updating so the new slash commands register.
 
