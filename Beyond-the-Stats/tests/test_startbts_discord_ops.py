@@ -28,6 +28,18 @@ class StartbtsDiscordModeTests(unittest.TestCase):
                 os.environ.pop("DISCORD_OPS_ENABLED", None)
                 self.assertEqual(startbts.discord_ops_bot_mode(app), "bot")
 
+    def test_repo_root_env_starts_full_bot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "Beyond-the-Stats"
+            app.mkdir()
+            (root / ".env").write_text("DISCORD_BOT_TOKEN=abc\nDISCORD_CHANNEL_ID=1\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("DISCORD_BOT_TOKEN", None)
+                os.environ.pop("DISCORD_WEBHOOK_URL", None)
+                os.environ.pop("DISCORD_OPS_ENABLED", None)
+                self.assertEqual(startbts.discord_ops_bot_mode(app), "bot")
+
     def test_webhook_only_selects_poll_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp)

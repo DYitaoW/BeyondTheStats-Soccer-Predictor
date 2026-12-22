@@ -71,21 +71,32 @@ def check_health(port: int = 8000, timeout: float = 2.0) -> tuple[bool, str]:
         return False, str(e)
 
 
+def _env_file_candidates(app_dir: Path) -> list[Path]:
+    """Same search order as the backend: app .env, then repo-root .env."""
+    candidates = [app_dir / ".env"]
+    parent_env = app_dir.parent / ".env"
+    if parent_env not in candidates:
+        candidates.append(parent_env)
+    return candidates
+
+
 def _read_env_map(app_dir: Path) -> dict[str, str]:
-    """Load Beyond-the-Stats/.env without overriding the current process env."""
+    """Load Discord/backend .env files without overriding the current process env."""
     values: dict[str, str] = {}
-    env_file = app_dir / ".env"
-    if not env_file.is_file():
-        return values
-    try:
-        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#") or "=" not in stripped:
-                continue
-            key, value = stripped.split("=", 1)
-            values[key.strip()] = value.strip().strip("'\"")
-    except Exception:
-        return values
+    for env_file in _env_file_candidates(app_dir):
+        if not env_file.is_file():
+            continue
+        try:
+            for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                key, value = stripped.split("=", 1)
+                key = key.strip()
+                if key and key not in values:
+                    values[key] = value.strip().strip("'\"")
+        except Exception:
+            continue
     return values
 
 
@@ -369,23 +380,15 @@ def print_status(app_dir: Path) -> None:
     else:
         print(f"[-] API Health (8000): OFFLINE ({msg})")
 
-    discord_webhook = bool(os.environ.get("DISCORD_WEBHOOK_URL", "").strip())
-    discord_bot = bool(os.environ.get("DISCORD_BOT_TOKEN", "").strip())
-    env_file = app_dir / ".env"
-    if env_file.is_file():
-        try:
-            for line in env_file.read_text(errors="replace").splitlines():
-                stripped = line.strip()
-                if stripped.startswith("DISCORD_WEBHOOK_URL=") and stripped.split("=", 1)[1].strip():
-                    discord_webhook = True
-                if stripped.startswith("DISCORD_BOT_TOKEN=") and stripped.split("=", 1)[1].strip():
-                    discord_bot = True
-        except Exception:
-            pass
+    discord_webhook = bool(_env_value(app_dir, "DISCORD_WEBHOOK_URL"))
+    discord_bot = bool(_env_value(app_dir, "DISCORD_BOT_TOKEN"))
     if discord_webhook or discord_bot:
         print("[+] Discord ops     : configured (backend posts lifecycle events)")
     else:
         print("[-] Discord ops     : not configured (see docs/DISCORD_OPS.md)")
+        print("    Looked for .env in:")
+        for env_file in _env_file_candidates(app_dir):
+            print(f"      {env_file} ({'found' if env_file.is_file() else 'missing'})")
     bot_pid = discord_ops_bot_pid(app_dir)
     if bot_pid:
         print(f"[+] Discord bot     : RUNNING (pid {bot_pid})")
