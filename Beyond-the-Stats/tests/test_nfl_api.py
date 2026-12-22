@@ -235,6 +235,77 @@ class NflApiTests(unittest.TestCase):
         self.assertTrue(playoff_payload["playoffs"]["stage_odds"])
         self.assertTrue(all(row["conference"] == "NFC" for row in playoff_payload["playoffs"]["stage_odds"]))
 
+    def test_player_week_position_index_exists(self):
+        conn = store.connect(self.db)
+        try:
+            names = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='nfl_player_week'"
+                )
+            }
+        finally:
+            conn.close()
+        self.assertIn("idx_nfl_player_week_position", names)
+
+    def test_snapshot_is_served_when_fingerprint_changes(self):
+        from nfl import service
+
+        service.clear_table_cache()
+        first = service.season_tables(runs=40, force=True)
+        self.assertTrue(first.get("projected"))
+        conn = store.connect(self.db)
+        try:
+            conn.execute(
+                """
+                INSERT INTO nfl_games(
+                    game_id, season, week, game_type, gameday, home_team, away_team,
+                    home_score, away_score, home_rest, away_rest, payload_json
+                ) VALUES (?, ?, ?, 'REG', ?, 'BUF', 'MIA', 20, 17, 7, 7, '{}')
+                """,
+                (
+                    f"{ingest_season()}_99_MIA_BUF",
+                    ingest_season(),
+                    18,
+                    f"{ingest_season()}-12-01",
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        service.clear_table_cache()
+        try:
+            with mock.patch("nfl.service.build_tables", side_effect=AssertionError("request rebuilt tables")):
+                cached = service.season_tables(runs=None)
+            self.assertEqual(cached.get("simulation_runs"), first.get("simulation_runs"))
+            self.assertEqual(cached.get("season"), first.get("season"))
+        finally:
+            conn = store.connect(self.db)
+            try:
+                conn.execute("DELETE FROM nfl_games WHERE game_id = ?", (f"{ingest_season()}_99_MIA_BUF",))
+                conn.commit()
+            finally:
+                conn.close()
+            service.clear_table_cache()
+
+    def test_matchup_reuses_cached_history(self):
+        from nfl import model
+        from nfl.history import clear_history_cache
+
+        clear_history_cache()
+        calls = {"games": 0}
+        original = store.load_games
+
+        def counted(conn):
+            calls["games"] += 1
+            return original(conn)
+
+        with mock.patch.object(store, "load_games", side_effect=counted):
+            first = model.predict_home_win("BUF", "MIA", db_path=self.db, model_path=self.root / "nfl_model.joblib")
+            second = model.predict_home_win("BUF", "MIA", db_path=self.db, model_path=self.root / "nfl_model.joblib")
+        self.assertEqual(calls["games"], 1)
+        self.assertAlmostEqual(first["prob_home_win"], second["prob_home_win"], places=6)
+
     def test_train_requires_admin_token(self):
         denied = self.client.post("/api/nfl/train")
         self.assertEqual(denied.status_code, 401)

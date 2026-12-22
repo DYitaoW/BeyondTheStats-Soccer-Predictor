@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS nfl_player_week (
 );
 CREATE INDEX IF NOT EXISTS idx_nfl_player_week_season ON nfl_player_week(season, week);
 CREATE INDEX IF NOT EXISTS idx_nfl_player_week_player ON nfl_player_week(player_id);
+CREATE INDEX IF NOT EXISTS idx_nfl_player_week_position ON nfl_player_week(position);
 CREATE TABLE IF NOT EXISTS nfl_injuries (
     season INTEGER NOT NULL,
     week INTEGER NOT NULL,
@@ -350,16 +351,32 @@ def save_table_snapshot(
     conn.commit()
 
 
-def load_latest_table_snapshot(conn: sqlite3.Connection, *, season: int, fingerprint: str) -> Optional[dict]:
-    row = conn.execute(
-        """
-        SELECT payload_json FROM nfl_table_snapshots
-        WHERE season = ? AND fingerprint = ?
-        ORDER BY created_at DESC
-        LIMIT 1
-        """,
-        (int(season), fingerprint),
-    ).fetchone()
+def load_latest_table_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    season: int,
+    fingerprint: Optional[str] = None,
+) -> Optional[dict]:
+    if fingerprint:
+        row = conn.execute(
+            """
+            SELECT payload_json FROM nfl_table_snapshots
+            WHERE season = ? AND fingerprint = ?
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (int(season), fingerprint),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """
+            SELECT payload_json FROM nfl_table_snapshots
+            WHERE season = ?
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (int(season),),
+        ).fetchone()
     if row is None:
         return None
     try:

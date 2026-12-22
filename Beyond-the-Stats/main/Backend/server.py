@@ -97,6 +97,23 @@ LIVE_RESULTS_UPDATER = _paths.LIVE_RESULTS_UPDATER
 BACKEND_RUN_STATUS_FILE = _paths.BACKEND_RUN_STATUS_FILE
 OUTPUT_LOGS_DIR = _paths.OUTPUT_LOGS_DIR
 
+def _warm_nfl_cache() -> None:
+    """Load NFL history and the stored table snapshot without blocking /api/health."""
+    try:
+        from nfl.history import load_history
+        from nfl.service import player_leaders, season_tables, team_summaries
+        from nfl.ingest import current_nfl_season
+
+        load_history(load_model=True)
+        season = current_nfl_season()
+        team_summaries(season)
+        player_leaders(season)
+        season_tables(runs=None)
+        LOG.info("[nfl] history cache warmed")
+    except Exception:
+        LOG.exception("[nfl] failed to warm history cache")
+
+
 def _warm_website_caches() -> None:
     """Preload competition history so the first league-data request is warm."""
     try:
@@ -227,6 +244,7 @@ class BackendServer:
         # NFL always waits until soccer is idle. startbts and launchd both
         # reach this path; soccer keeps the higher nice value and runs first.
         self.request_nfl_pipeline(trigger="startup", retrain=False)
+        threading.Thread(target=_warm_nfl_cache, name="nfl-cache-warm", daemon=True).start()
 
         self._scheduler_thread = threading.Thread(
             target=self._scheduler_loop, name="daily-scheduler", daemon=True

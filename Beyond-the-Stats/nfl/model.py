@@ -152,15 +152,14 @@ def predict_home_win(
     scheduled: Optional[dict] = None,
 ) -> dict:
     dest = Path(model_path) if model_path is not None else nfl_model_file()
-    bundle = joblib.load(dest)
-    conn = store.connect(db_path or nfl_store_file())
-    try:
-        games = store.load_games(conn)
-        team_weeks = store.load_team_week_index(conn)
-        qb_weeks = store.load_qb_week_index(conn)
-        injuries = store.load_injury_index(conn)
-    finally:
-        conn.close()
+    from nfl.history import load_history
+
+    history = load_history(db_path=db_path or nfl_store_file(), model_path=dest, load_model=True)
+    bundle = history["bundle"]
+    games = history["games"]
+    team_weeks = history["team_weeks"]
+    qb_weeks = history["qb_weeks"]
+    injuries = history["injuries"]
     row = features.features_for_matchup(
         games,
         team_weeks,
