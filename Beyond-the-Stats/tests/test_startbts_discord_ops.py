@@ -165,6 +165,8 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
             cmd = popen.call_args[0][0]
             self.assertTrue(str(cmd[1]).endswith("discord_ops_bot.py"))
             self.assertNotIn("--poll-only", cmd)
+            child_env = popen.call_args.kwargs.get("env") or {}
+            self.assertTrue(child_env.get("SSL_CERT_FILE"))
 
     def test_webhook_mode_passes_poll_only(self):
         with tempfile.TemporaryDirectory() as tmp:

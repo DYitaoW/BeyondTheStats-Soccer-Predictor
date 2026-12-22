@@ -31,10 +31,15 @@ SP_DIR = Path(__file__).resolve().parent.parent
 if str(SP_DIR) not in sys.path:
     sys.path.insert(0, str(SP_DIR))
 
+from shared.discord_ops import ensure_ssl_certs  # noqa: E402
+
+ensure_ssl_certs()
+
 from shared.discord_bot_process import acquire_discord_bot_singleton  # noqa: E402
 from shared.discord_ops import (  # noqa: E402
     BackendHealthWatch,
     discord_ops_configured,
+    ensure_ssl_certs,
     fetch_backend_snapshot,
     fetch_backend_text,
     format_refresh_timestamp,
@@ -344,6 +349,7 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
     except ImportError:
         LOG.error("discord.py is not installed. pip install 'discord.py>=2.3,<3' or pass --poll-only.")
         return 2
+    ensure_ssl_certs()
 
     stop = threading.Event()
     watch_started = {"value": False}
@@ -583,6 +589,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(name)s %(levelname)s %(message)s")
+    ca_path = ensure_ssl_certs()
+    if ca_path:
+        LOG.info("[discord] using CA bundle %s", ca_path)
     load_ops_env()
     args = parse_args(argv)
     api_base = _api_base(args.api_base)

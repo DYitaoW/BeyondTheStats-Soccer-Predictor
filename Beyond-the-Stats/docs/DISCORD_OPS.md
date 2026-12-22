@@ -51,7 +51,11 @@ DISCORD_CHANNEL_ID=...
 BTS_API_BASE=http://127.0.0.1:8000
 ```
 
-8. Install deps if needed (`discord.py` is in `requirements.txt`).
+8. Install deps if needed (`discord.py` and `certifi` are in `requirements.txt`).
+   On macOS, the bot uses the certifi CA bundle so Discord HTTPS works even
+   when the python.org certificate store is empty. If the bot log shows
+   `CERTIFICATE_VERIFY_FAILED` for `discord.com`, pull the latest code,
+   install `certifi` into `.venv2`, and restart with `python startbts`.
 9. Restart with `python startbts` or `python startbts.py` (same program).
    The Discord bot starts **first**, then the backend reloads. A bot token
    starts the full command bot. A webhook-only setup starts `--poll-only`.
