@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS nfl_injuries (
     PRIMARY KEY (season, week, team, player_id)
 );
 CREATE INDEX IF NOT EXISTS idx_nfl_injuries_week ON nfl_injuries(season, week, team);
+CREATE TABLE IF NOT EXISTS nfl_table_snapshots (
+    season INTEGER NOT NULL,
+    runs INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (season, runs)
+);
 """
 
 
@@ -317,6 +325,65 @@ def upsert_injuries(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
         payload,
     )
     return len(payload)
+
+
+def save_table_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    season: int,
+    runs: int,
+    fingerprint: str,
+    created_at: str,
+    payload: dict,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO nfl_table_snapshots(season, runs, fingerprint, created_at, payload_json)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(season, runs) DO UPDATE SET
+            fingerprint = excluded.fingerprint,
+            created_at = excluded.created_at,
+            payload_json = excluded.payload_json
+        """,
+        (int(season), int(runs), fingerprint, created_at, json.dumps(payload)),
+    )
+    conn.commit()
+
+
+def load_latest_table_snapshot(conn: sqlite3.Connection, *, season: int, fingerprint: str) -> Optional[dict]:
+    row = conn.execute(
+        """
+        SELECT payload_json FROM nfl_table_snapshots
+        WHERE season = ? AND fingerprint = ?
+        ORDER BY created_at DESC
+        LIMIT 1
+        """,
+        (int(season), fingerprint),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row["payload_json"])
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def load_table_snapshot(conn: sqlite3.Connection, *, season: int, runs: int, fingerprint: str) -> Optional[dict]:
+    row = conn.execute(
+        """
+        SELECT payload_json FROM nfl_table_snapshots
+        WHERE season = ? AND runs = ? AND fingerprint = ?
+        """,
+        (int(season), int(runs), fingerprint),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row["payload_json"])
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def table_counts(conn: sqlite3.Connection) -> dict:

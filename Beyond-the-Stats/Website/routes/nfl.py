@@ -22,6 +22,10 @@ NFL_ENDPOINTS = (
     "GET /api/nfl/matchup?team_a=BUF&team_b=MIA",
     "GET /api/nfl/team?team=BUF",
     "GET /api/nfl/tables",
+    "GET /api/nfl/standings",
+    "GET /api/nfl/tables/real",
+    "GET /api/nfl/tables/projected",
+    "GET /api/nfl/playoffs",
     "GET /api/nfl/pipeline",
     "POST /api/nfl/refresh",
     "POST /api/nfl/retrain",
@@ -79,13 +83,77 @@ def api_nfl_team():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@nfl_bp.get("/api/nfl/standings")
+@nfl_bp.get("/api/nfl/tables/real")
+def api_nfl_real_tables():
+    """Live real standings with team profiles, quarterbacks, and player leaders."""
+    try:
+        payload = _nfl().real_standings()
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    return _filtered_response(payload)
+
+
+@nfl_bp.get("/api/nfl/tables/projected")
+def api_nfl_projected_tables():
+    """Simulated season tables and grouped odds."""
+    runs, error = _runs_arg()
+    if error:
+        return error
+    try:
+        payload = _nfl().projected_tables(runs=runs)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "NFL model is not trained yet. POST /api/nfl/train first."}), 409
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    return _filtered_response(payload)
+
+
+@nfl_bp.get("/api/nfl/playoffs")
+def api_nfl_playoffs():
+    """Current and projected playoff picture, bracket, and stage odds."""
+    runs, error = _runs_arg()
+    if error:
+        return error
+    try:
+        payload = _nfl().playoff_board(runs=runs)
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "NFL model is not trained yet. POST /api/nfl/train first."}), 409
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    return _filtered_response(payload)
+
+
+def _runs_arg():
+    runs_raw = (request.args.get("runs") or "").strip()
+    if not runs_raw:
+        return None, None
+    try:
+        return max(100, min(5000, int(runs_raw))), None
+    except ValueError:
+        return None, (jsonify({"ok": False, "error": "runs must be an integer"}), 400)
+
+
+def _filtered_response(payload: dict):
+    conference = (request.args.get("conference") or "").strip().upper()
+    division = (request.args.get("division") or "").strip().title()
+    if not conference:
+        return jsonify(payload)
+    filtered = _filter_tables(payload, conference, division)
+    if filtered is None:
+        return jsonify({"ok": False, "error": "conference must be AFC or NFC and division East, North, South, or West"}), 400
+    return jsonify(filtered)
+
+
 @nfl_bp.get("/api/nfl/tables")
 def api_nfl_tables():
-    runs_raw = (request.args.get("runs") or "1500").strip()
-    try:
-        runs = max(100, min(5000, int(runs_raw)))
-    except ValueError:
-        return jsonify({"ok": False, "error": "runs must be an integer"}), 400
+    runs_raw = (request.args.get("runs") or "").strip()
+    runs = None
+    if runs_raw:
+        try:
+            runs = max(100, min(5000, int(runs_raw)))
+        except ValueError:
+            return jsonify({"ok": False, "error": "runs must be an integer"}), 400
     try:
         payload = _nfl().season_tables(runs=runs)
     except FileNotFoundError:
@@ -96,19 +164,97 @@ def api_nfl_tables():
     conference = (request.args.get("conference") or "").strip().upper()
     division = (request.args.get("division") or "").strip().title()
     if conference:
+        payload = _filter_tables(payload, conference, division)
+        if payload is None:
+            return jsonify({"ok": False, "error": "conference must be AFC or NFC and division East, North, South, or West"}), 400
+    return jsonify(payload)
+
+
+def _filter_tables(payload: dict, conference: str, division: str):
+    filtered = dict(payload)
+    from nfl.teams import TEAMS
+
+    if payload.get("teams"):
+        filtered["teams"] = {
+            team: summary
+            for team, summary in payload["teams"].items()
+            if TEAMS.get(team, ("", "", ""))[1] == conference
+        }
+    if "conferences" in payload:
         block = (payload.get("conferences") or {}).get(conference)
         if not block:
-            return jsonify({"ok": False, "error": "conference must be AFC or NFC"}), 400
-        payload = dict(payload)
-        payload["conferences"] = {conference: block}
-        payload["playoff_odds"] = [row for row in payload.get("playoff_odds") or [] if row.get("conference") == conference]
-        payload["playoff_picture"] = [row for row in payload.get("playoff_picture") or [] if row.get("conference") == conference]
-        if division:
-            divisions = block.get("divisions") or {}
-            if division not in divisions:
-                return jsonify({"ok": False, "error": "division must be East, North, South, or West"}), 400
-            payload["conferences"] = {conference: {"divisions": {division: divisions[division]}, "table": divisions[division]}}
-    return jsonify(payload)
+            return None
+        filtered["conferences"] = {conference: block}
+    elif "projected" not in payload and "playoffs" not in payload and "real" not in payload:
+        return None
+    for section in ("real", "projected"):
+        if section not in payload:
+            continue
+        block = ((payload.get(section) or {}).get("conferences") or {}).get(conference)
+        if not block:
+            return None
+        section_payload = dict(payload.get(section) or {})
+        section_payload["conferences"] = {conference: block}
+        section_payload["overall"] = [
+            row for row in (payload.get(section) or {}).get("overall") or [] if row.get("conference") == conference
+        ]
+        filtered[section] = section_payload
+    filtered["overall"] = [row for row in payload.get("overall") or [] if row.get("conference") == conference]
+    filtered["playoff_odds"] = [row for row in payload.get("playoff_odds") or [] if row.get("conference") == conference]
+    filtered["playoff_picture"] = [
+        row for row in payload.get("playoff_picture") or [] if row.get("conference") == conference
+    ]
+    if payload.get("playoffs"):
+        playoffs = dict(payload.get("playoffs") or {})
+        playoffs["real_seeds"] = [row for row in playoffs.get("real_seeds") or [] if row.get("conference") == conference]
+        playoffs["projected_seeds"] = [
+            row for row in playoffs.get("projected_seeds") or [] if row.get("conference") == conference
+        ]
+        playoffs["stage_odds"] = [row for row in playoffs.get("stage_odds") or [] if row.get("conference") == conference]
+        filtered["playoffs"] = playoffs
+    odds = dict(payload.get("odds") or {})
+    odds["overall"] = [row for row in odds.get("overall") or [] if row.get("conference") == conference]
+    odds["conferences"] = {conference: (odds.get("conferences") or {}).get(conference) or []}
+    odds["divisions"] = {
+        name: rows for name, rows in (odds.get("divisions") or {}).items() if name.startswith(conference + " ")
+    }
+    filtered["odds"] = odds
+    if division:
+        divisions = ((filtered.get("conferences") or {}).get(conference) or {}).get("divisions") or {}
+        if not divisions:
+            divisions = (((filtered.get("real") or filtered.get("projected") or {}).get("conferences") or {}).get(conference) or {}).get("divisions") or {}
+        if division and division not in divisions and "playoffs" not in payload:
+            return None
+        if division and division not in divisions:
+            divisions = {division: []}
+        for section in ("real", "projected"):
+            if section not in filtered:
+                continue
+            section_payload = dict(filtered.get(section) or {})
+            conf_block = dict((section_payload.get("conferences") or {}).get(conference) or {})
+            div_rows = (conf_block.get("divisions") or {}).get(division) or []
+            conf_block["divisions"] = {division: div_rows}
+            conf_block["table"] = div_rows
+            section_payload["conferences"] = {conference: conf_block}
+            section_payload["overall"] = [row for row in section_payload.get("overall") or [] if row.get("division") == division]
+            filtered[section] = section_payload
+        filtered["conferences"] = {conference: {"divisions": {division: divisions[division]}, "table": divisions[division]}}
+        filtered["overall"] = [row for row in filtered.get("overall") or [] if row.get("division") == division]
+        filtered["playoff_odds"] = [row for row in filtered.get("playoff_odds") or [] if row.get("division") == division]
+        if filtered.get("odds"):
+            filtered["odds"]["overall"] = [row for row in filtered["odds"].get("overall") or [] if row.get("division") == division]
+            filtered["odds"]["divisions"] = {f"{conference} {division}": divisions[division]}
+        if filtered.get("playoffs"):
+            filtered["playoffs"]["stage_odds"] = [
+                row for row in filtered["playoffs"].get("stage_odds") or [] if row.get("division") == division
+            ]
+        if filtered.get("teams"):
+            filtered["teams"] = {
+                team: summary
+                for team, summary in filtered["teams"].items()
+                if any(row.get("team") == team for row in divisions[division])
+            }
+    return filtered
 
 
 def _queue_nfl(retrain: bool):
