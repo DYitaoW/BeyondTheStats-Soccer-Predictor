@@ -177,24 +177,48 @@ def format_pipeline_message(snapshot: dict) -> str:
     return "\n".join(lines)
 
 
+def _tail_log_file(path: Path, lines: int) -> str:
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception:
+        return ""
+    if not content:
+        return ""
+    return "\n".join(content[-max(1, lines) :])
+
+
 def read_recent_backend_logs(api_base: str, lines: int = 20) -> str:
+    from shared.discord_ops import excerpt_failure_log, latest_matching_log
+
+    sections: list[str] = []
     status, text = fetch_backend_text(api_base, f"/api/pipeline/logs?tail={int(lines)}&format=text")
     if status and status < 300 and text.strip():
-        return _clip(text)
+        sections.append("Pipeline:\n" + text.strip())
+    else:
+        pipeline_path = SP_DIR / "Output" / "Logs" / "pipeline_latest.log"
+        pipeline_tail = _tail_log_file(pipeline_path, lines) if pipeline_path.is_file() else ""
+        if pipeline_tail:
+            sections.append("Pipeline:\n" + pipeline_tail)
+
+    watcher_path = latest_matching_log(SP_DIR / "Output" / "Logs", "watcher-*.log")
+    if watcher_path is not None:
+        watcher_excerpt = excerpt_failure_log(watcher_path, limit=1200) or _tail_log_file(watcher_path, lines)
+        if watcher_excerpt:
+            sections.append(f"Watcher ({watcher_path.name}):\n{watcher_excerpt}")
+
+    if sections:
+        return _clip("\n\n".join(sections))
+
     candidates = (
         SP_DIR / "Output" / "Logs" / "launchd_stderr.log",
-        SP_DIR / "Output" / "Logs" / "pipeline_latest.log",
         SP_DIR / "Output" / "Logs" / "discord_ops_bot.log",
     )
     for path in candidates:
         if not path.is_file():
             continue
-        try:
-            content = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except Exception:
-            continue
-        if content:
-            return _clip("\n".join(content[-max(1, lines) :]))
+        tail = _tail_log_file(path, lines)
+        if tail:
+            return _clip(tail)
     if status:
         return f"No recent logs available (HTTP {status})."
     return "No recent logs available."

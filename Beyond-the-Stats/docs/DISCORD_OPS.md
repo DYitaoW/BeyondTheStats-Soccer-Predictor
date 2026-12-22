@@ -92,7 +92,7 @@ cd Beyond-the-Stats
 | `/bts refresh` or `!bts refresh` | `POST /api/refresh` |
 | `/bts retrain` or `!bts retrain` | `POST /api/retrain` |
 | `/bts pipeline` or `!bts pipeline` | Last pipeline step results |
-| `/bts logs` or `!bts logs` | Recent backend / pipeline log lines |
+| `/bts logs` or `!bts logs` | Recent pipeline log lines, plus the latest fixture-watcher error excerpt when a watcher log exists |
 
 The prefix is `DISCORD_COMMAND_PREFIX` (default `!bts`). Public commands are
 accepted in `DISCORD_CHANNEL_ID`, and in a DM from `DISCORD_OPS_USER_ID`.
@@ -109,7 +109,7 @@ Refresh and retrain also need `MUTATION_API_TOKEN`.
 | Daily refresh failed | 02:00 America/New_York scheduler, only if the run fails |
 | Manual refresh / retrain | `/api/refresh`, `/api/retrain`, or `!bts refresh` |
 | Pipeline skipped / failed / timed out | Memory budget, `PIPELINE_ENABLED=0`, non-zero exit |
-| Fixture watcher refresh failed | Light upcoming-matchweek step failed |
+| Fixture watcher refresh failed | Light upcoming-matchweek step failed; the embed names the region and script, the watcher log path, and the last error excerpt from that log |
 | Backend unreachable / recovered | Ops bot health poll (two failed probes) |
 
 Set `DISCORD_OPS_ENABLED=0` to mute posts without removing credentials.

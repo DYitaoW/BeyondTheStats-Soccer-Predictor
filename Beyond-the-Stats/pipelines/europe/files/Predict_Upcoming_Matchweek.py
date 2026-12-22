@@ -884,18 +884,24 @@ def load_upcoming_matchweek_fixtures_from_api(api_token, window_days):
     # League fixtures only — cups use Predict_Upcoming_Cups.py with a rolling window.
     # Rate limiting is handled inside fetch_json (skipped entirely on cache hits).
     for competition_code, competition_name in API_COMPETITIONS.items():
-        date_params = season_calendar.football_data_api_date_params(competition_name, reference_date=today)
-        query = urllib.parse.urlencode(
-            {"status": "SCHEDULED", **date_params},
-            doseq=True,
+        query_params = season_calendar.football_data_upcoming_query_params(
+            competition_name,
+            reference_date=today,
         )
-        url = f"{FOOTBALL_DATA_API_BASE}/competitions/{competition_code}/matches?{query}"
+        query = urllib.parse.urlencode(query_params, doseq=True)
+        url = f"{FOOTBALL_DATA_API_BASE}/competitions/{competition_code}/matches"
+        if query:
+            url = f"{url}?{query}"
         try:
             data = fetch_json(url, headers=headers, timeout=45, competition_name=competition_name)
         except urllib.error.HTTPError as error:
             if error.code == 401:
                 raise RuntimeError("football-data.org API token is invalid or missing permission.") from error
-            if error.code in {403, 404, 429}:
+            if error.code in {400, 403, 404, 429}:
+                print(
+                    f"football-data.org returned HTTP {error.code} for {competition_name}; "
+                    "skipping API fixtures for this competition."
+                )
                 continue
             continue
         except Exception:
@@ -909,6 +915,8 @@ def load_upcoming_matchweek_fixtures_from_api(api_token, window_days):
 
         comp_rows = []
         for match in matches:
+            if not season_calendar.is_upcoming_football_data_match(match):
+                continue
             home_team = ((match.get("homeTeam") or {}).get("name") or "").strip()
             away_team = ((match.get("awayTeam") or {}).get("name") or "").strip()
             utc_date = match.get("utcDate")
