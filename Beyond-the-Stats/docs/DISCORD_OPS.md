@@ -72,6 +72,7 @@ cd Beyond-the-Stats
 |---|---|
 | `!bts ping` | Bot is alive |
 | `!bts status` | `/api/health` + last pipeline refresh |
+| `!bts lastrefresh` | Last refresh date and time in ET |
 | `!bts help` | Command list |
 | `!bts restart` | Reload the backend with `startbts` |
 | `!bts refresh` | `POST /api/refresh` |
@@ -89,10 +90,10 @@ Refresh and retrain also need `MUTATION_API_TOKEN`.
 
 | Event | When |
 |---|---|
-| Backend started | `run_backend.py` boots, including launchd restart |
+| Backend started / bot ping | Manual `startbts` or backend boot |
 | Backend stopped | Graceful shutdown |
-| Daily refresh started / finished | 02:00 America/New_York scheduler (full retrain Tue/Fri) |
-| Manual refresh / retrain | `/api/refresh`, `/api/retrain` |
+| Daily refresh failed | 02:00 America/New_York scheduler, only if the run fails |
+| Manual refresh / retrain | `/api/refresh`, `/api/retrain`, or `!bts refresh` |
 | Pipeline skipped / failed / timed out | Memory budget, `PIPELINE_ENABLED=0`, non-zero exit |
 | Fixture watcher refresh failed | Light upcoming-matchweek step failed |
 | Backend unreachable / recovered | Ops bot health poll (two failed probes) |

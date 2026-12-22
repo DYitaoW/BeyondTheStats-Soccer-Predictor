@@ -36,6 +36,7 @@ from shared.discord_ops import (  # noqa: E402
     discord_ops_configured,
     fetch_backend_snapshot,
     fetch_backend_text,
+    format_refresh_timestamp,
     format_status_message,
     load_ops_env,
     notify_ops_event,
@@ -120,7 +121,7 @@ def format_pipeline_message(snapshot: dict) -> str:
     backend = pipeline.get("backend") or {}
     failed = pipeline.get("failed_steps") or []
     lines = [
-        f"Last refresh: `{snapshot.get('last_refresh_utc') or pipeline.get('last_refresh_utc') or 'unknown'}`",
+        f"Last refresh: `{format_refresh_timestamp(snapshot.get('last_refresh_utc') or pipeline.get('last_refresh_utc'))}`",
     ]
     if backend:
         lines.append(
@@ -203,16 +204,21 @@ def handle_command(content: str, api_base: str, author_id: str = "") -> str | No
         return None
     if command in {"help", "?"}:
         return (
-            f"Commands: `{prefix} ping`, `{prefix} status`, `{prefix} help`.\n"
+            f"Commands: `{prefix} ping`, `{prefix} status`, `{prefix} lastrefresh`, `{prefix} help`.\n"
             f"Admin (`DISCORD_OPS_USER_ID` only): `{prefix} restart`, `{prefix} refresh`, "
             f"`{prefix} retrain`, `{prefix} pipeline`, `{prefix} logs`.\n"
-            "The backend also posts when it starts, stops, or finishes a refresh."
+            "A successful automatic daily refresh stays quiet. Failures and on-demand refreshes still post."
         )
     if command == "ping":
         return f"pong · {now_et_label()}"
     if command in {"status", "health"}:
         snapshot = fetch_backend_snapshot(api_base)
         return format_status_message(snapshot)
+    if command in {"lastrefresh", "last-refresh", "refreshed"}:
+        snapshot = fetch_backend_snapshot(api_base)
+        if not snapshot.get("ok"):
+            return format_status_message(snapshot)
+        return f"Last refresh: `{format_refresh_timestamp(snapshot.get('last_refresh_utc'))}`"
     if command in ADMIN_COMMANDS:
         if not _allowed_user_id():
             return "Admin commands need `DISCORD_OPS_USER_ID` in `.env`."
@@ -307,10 +313,15 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
     @client.event
     async def on_ready() -> None:
         LOG.info("[discord] logged in as %s", client.user)
+        snapshot = fetch_backend_snapshot(api_base)
         notify_ops_event(
             "ops_bot_started",
             "Discord ops bot online",
-            description=f"Watching `{api_base}/api/health`. Try `{_command_prefix()} status`.",
+            description=(
+                f"pong · {now_et_label()}\n"
+                f"Last refresh: `{format_refresh_timestamp(snapshot.get('last_refresh_utc'))}`\n"
+                f"Watching `{api_base}/api/health`. Try `{_command_prefix()} lastrefresh`."
+            ),
             level="ok",
             fields={"When": now_et_label()},
         )
