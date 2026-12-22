@@ -133,24 +133,20 @@ def build_tables(*, runs: int = 1500, seed: int = 2026) -> dict:
 
 class _Predictor:
     def __init__(self) -> None:
-        import joblib
         import numpy as np
 
         from nfl.features import FEATURE_NAMES, features_for_matchup
-        from nfl.paths import nfl_model_file
+        from nfl.history import load_history
 
         self._np = np
         self._feature_names = FEATURE_NAMES
         self._features_for_matchup = features_for_matchup
-        self._bundle = joblib.load(nfl_model_file())
-        conn = store.connect()
-        try:
-            self._games = store.load_games(conn)
-            self._team_weeks = store.load_team_week_index(conn)
-            self._qb_weeks = store.load_qb_week_index(conn)
-            self._injuries = store.load_injury_index(conn)
-        finally:
-            conn.close()
+        history = load_history(load_model=True)
+        self._bundle = history["bundle"]
+        self._games = history["games"]
+        self._team_weeks = history["team_weeks"]
+        self._qb_weeks = history["qb_weeks"]
+        self._injuries = history["injuries"]
         self._cache: dict[tuple[str, str, str], float] = {}
 
     def home_win_prob(self, home: str, away: str, game: dict | None = None) -> float:

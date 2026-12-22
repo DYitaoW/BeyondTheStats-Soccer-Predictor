@@ -14,10 +14,19 @@ from nfl.teams import resolve_team
 
 _LOCK = threading.Lock()
 _TABLE_CACHE: dict = {}
+_SUMMARY_CACHE: dict = {}
+_LEADER_CACHE: dict = {}
+_TOTALS_CACHE: dict = {}
 
 
 def clear_table_cache() -> None:
     _TABLE_CACHE.clear()
+    _SUMMARY_CACHE.clear()
+    _LEADER_CACHE.clear()
+    _TOTALS_CACHE.clear()
+    from nfl.history import clear_history_cache
+
+    clear_history_cache()
 
 
 def train_on_demand(*, force: bool = True, refresh: bool = True) -> dict:
@@ -305,13 +314,21 @@ def playoff_board(*, runs: int | None = None) -> dict:
 
 def team_summaries(season: int) -> dict:
     from nfl import features
+    from nfl.history import load_history
 
+    fingerprint = _fingerprint()
+    cache_key = (str(nfl_store_file()), int(season), fingerprint)
+    cached = _SUMMARY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    history = load_history(load_model=False)
+    games = history["games"]
+    team_weeks = history["team_weeks"]
+    qb_weeks = history["qb_weeks"]
+    injuries = history["injuries"]
     conn = store.connect()
     try:
-        games = store.load_games(conn)
-        team_weeks = store.load_team_week_index(conn)
-        qb_weeks = store.load_qb_week_index(conn)
-        injuries = store.load_injury_index(conn)
         leaders = _team_player_leaders(conn, season)
     finally:
         conn.close()
@@ -338,6 +355,8 @@ def team_summaries(season: int) -> dict:
             "qb": features._qb_snapshot(game, state, injuries, side=side),
             "players": leaders.get(team) or {"passer": None, "rusher": None, "receiver": None},
         }
+    _SUMMARY_CACHE.clear()
+    _SUMMARY_CACHE[cache_key] = summaries
     return summaries
 
 
@@ -348,16 +367,24 @@ def TEAMS_ORDER():
 
 
 def player_leaders(season: int, *, limit: int = 10) -> dict:
+    fingerprint = _fingerprint()
+    cache_key = (str(nfl_store_file()), int(season), int(limit), fingerprint)
+    cached = _LEADER_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     conn = store.connect()
     try:
         totals = _player_totals(conn, season)
     finally:
         conn.close()
-    return {
+    payload = {
         "passing_yards": _top_players(totals, "passing_yards", limit),
         "rushing_yards": _top_players(totals, "rushing_yards", limit),
         "receiving_yards": _top_players(totals, "receiving_yards", limit),
     }
+    _LEADER_CACHE.clear()
+    _LEADER_CACHE[cache_key] = payload
+    return payload
 
 
 def _team_player_leaders(conn, season: int) -> dict:
@@ -376,6 +403,10 @@ def _team_player_leaders(conn, season: int) -> dict:
 
 
 def _player_totals(conn, season: int) -> list[dict]:
+    cache_key = (str(nfl_store_file()), int(season), _fingerprint())
+    cached = _TOTALS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     totals: dict[tuple[str, str], dict] = {}
     rows = conn.execute(
         """
@@ -409,7 +440,10 @@ def _player_totals(conn, season: int) -> list[dict]:
         )
         for field in ("passing_yards", "passing_tds", "rushing_yards", "rushing_tds", "receiving_yards", "receiving_tds", "receptions"):
             current[field] += _stat_number(payload.get(field))
-    return list(totals.values())
+    rows = list(totals.values())
+    _TOTALS_CACHE.clear()
+    _TOTALS_CACHE[cache_key] = rows
+    return rows
 
 
 def _top_players(rows: list[dict], field: str, limit: int) -> list[dict]:
@@ -451,6 +485,21 @@ def season_tables(*, runs: int | None = 1500, force: bool = False) -> dict:
             _TABLE_CACHE.clear()
             _TABLE_CACHE[key] = stored
             return stored
+        # A fingerprint change means new scores or a new model. Rebuilding the
+        # simulation inside the request blocked the API worker for 15-30s and
+        # made /api/health time out. Serve the latest snapshot; the pipeline
+        # rewrites it. An explicit runs= request still simulates when that
+        # exact snapshot is missing.
+        if requested_runs is None:
+            conn = store.connect()
+            try:
+                stale = store.load_latest_table_snapshot(conn, season=season)
+            finally:
+                conn.close()
+            if stale is not None:
+                # Do not cache this under the new fingerprint. The pipeline
+                # writes the matching snapshot in another process.
+                return stale
     payload = build_tables(runs=requested_runs or 400)
     conn = store.connect()
     try:

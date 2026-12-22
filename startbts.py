@@ -131,7 +131,7 @@ def get_uid() -> int:
     return os.getuid()
 
 
-def check_health(port: int = 8000, timeout: float = 2.0) -> tuple[bool, str]:
+def check_health(port: int = 8000, timeout: float = 5.0) -> tuple[bool, str]:
     """Query /api/health and return (is_healthy, message)."""
     url = f"http://127.0.0.1:{port}/api/health"
     try:
@@ -225,8 +225,8 @@ def restart_launchd_service(app_dir: Path) -> bool:
     print("[+] Waiting for backend to become ready...")
     healthy = False
     msg = ""
-    for _ in range(30):
-        healthy, msg = check_health(8000, timeout=1.5)
+    for _ in range(90):
+        healthy, msg = check_health(8000, timeout=5.0)
         if healthy:
             break
         time.sleep(1.0)
@@ -240,8 +240,8 @@ def restart_launchd_service(app_dir: Path) -> bool:
         )
         healthy = False
         msg = ""
-        for _ in range(30):
-            healthy, msg = check_health(8000, timeout=1.5)
+        for _ in range(90):
+            healthy, msg = check_health(8000, timeout=5.0)
             if healthy:
                 break
             time.sleep(1.0)
