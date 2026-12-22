@@ -626,6 +626,20 @@ def _condensed_winners_odds(winners_odds: list[dict]) -> list[dict]:
     return out
 
 
+def _standings_played_games(standings: dict | None) -> int:
+    """Sum of games-played across a standings payload (0 when missing)."""
+    if not isinstance(standings, dict):
+        return 0
+    total = 0
+    for group in standings.get("groups") or []:
+        for entry in group.get("entries") or []:
+            try:
+                total += int(entry.get("P") or entry.get("PlayedReal") or 0)
+            except (TypeError, ValueError):
+                continue
+    return total
+
+
 def _load_real_cup_table_rows(comp_name: str) -> list[dict]:
     """Load live/real phase table rows written by Track_Cup_Results.
 
@@ -756,10 +770,12 @@ def _build_cup_data_payload_uncached(comp: str) -> dict:
         bracket = f_bracket.result() or {}
         fixtures = f_fixtures.result() or []
 
-    # Prefer Track_Cup_Results live phase table when present.
+    # Prefer the cup CSV table only when it contains at least as many
+    # completed games as the history-built table. A stale CSV used to hide
+    # league-phase results that the live poller had already stored.
     if include_table and real_cup_rows:
         shaped = _real_cup_standings_from_rows(comp, real_cup_rows)
-        if shaped:
+        if shaped and _standings_played_games(shaped) >= _standings_played_games(real_standings):
             real_standings = shaped
 
     predicted_table: list[dict] = list(comp_table) if include_table else []

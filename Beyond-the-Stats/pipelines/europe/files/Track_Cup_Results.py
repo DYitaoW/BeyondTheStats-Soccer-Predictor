@@ -1155,17 +1155,35 @@ def _sample_fixture_outcome(row, rng, predictions_index=None):
         result = "D"
     else:
         result = "A"
-    base_hg = _numeric_int(row.get("pred_home_goals"), 1)
-    base_ag = _numeric_int(row.get("pred_away_goals"), 1)
-    hg = max(0, base_hg if base_hg is not None else 1)
-    ag = max(0, base_ag if base_ag is not None else 1)
-    if result == "H" and hg <= ag:
-        hg = ag + 1
-    elif result == "A" and ag <= hg:
-        ag = hg + 1
-    elif result == "D":
-        ag = hg
-    return hg, ag
+    lam_h = _safe_float(row.get("pred_home_goals"), 0)
+    lam_a = _safe_float(row.get("pred_away_goals"), 0)
+    if lam_h <= 0:
+        lam_h = 1.45
+    if lam_a <= 0:
+        lam_a = 1.15
+    # Independent Poisson scores, rejected until they match the sampled
+    # result. The old path reused one predicted scoreline and only nudged
+    # a goal, so every simulated table had the same 2-1 / 1-1 margins.
+    poisson = getattr(rng, "poisson", None)
+    for _ in range(16):
+        if callable(poisson):
+            hg = int(poisson(lam_h))
+            ag = int(poisson(lam_a))
+        else:
+            hg = int(rng.integers(0, 5))
+            ag = int(rng.integers(0, 4))
+        if result == "H" and hg > ag:
+            return hg, ag
+        if result == "A" and ag > hg:
+            return hg, ag
+        if result == "D" and hg == ag:
+            return hg, ag
+    if result == "H":
+        return max(1, int(round(lam_h))), max(0, int(round(lam_h)) - 1)
+    if result == "A":
+        return max(0, int(round(lam_a)) - 1), max(1, int(round(lam_a)))
+    draw_goals = max(0, int(round((lam_h + lam_a) / 2.0)))
+    return draw_goals, draw_goals
 
 
 def _is_league_phase_cup_row(row, competition_name):

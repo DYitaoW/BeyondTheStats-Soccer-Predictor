@@ -48,7 +48,7 @@ TABLES_FILE = PREDICTIONS_DIR / "projected_cup_tables.csv"
 REAL_TABLES_FILE = PREDICTIONS_DIR / "real_cup_tables.csv"
 BRACKETS_FILE = PREDICTIONS_DIR / "projected_cup_brackets.json"
 
-TABLE_SIMS = int(os.environ.get("BTS_UEFA_TABLE_SIMS", "200") or "200")
+TABLE_SIMS = int(os.environ.get("BTS_UEFA_TABLE_SIMS", "2000") or "2000")
 RNG_SEED = int(os.environ.get("BTS_UEFA_SIM_SEED", "20260920") or "20260920")
 
 
@@ -373,6 +373,29 @@ def _apply_result(table, home, away, hg, ag, is_real=False):
         table[away]["Pts"] += 1
 
 
+def _write_current_season_roster(competition: str, rows: list[dict]) -> None:
+    """Persist the clubs that actually played this UEFA league phase."""
+    teams = sorted({
+        str(row.get("team") or "").strip()
+        for row in rows or []
+        if str(row.get("team") or "").strip()
+    })
+    if len(teams) < 2:
+        return
+    path = Path(_bts_paths.CURRENT_SEASON_TEAMS_FILE)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if payload.get(competition) == teams:
+        return
+    payload[competition] = teams
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def _rank_items(table: dict):
     return sorted(
         table.items(),
@@ -431,14 +454,33 @@ def _build_real_and_pending(competition: str, completed: pd.DataFrame, upcoming:
         away = str(row.get("away_team") or "").strip()
         if not track._is_known_team(home) or not track._is_known_team(away):
             continue
+        home = _canon_team(home, competition, mapping, roster)
+        away = _canon_team(away, competition, mapping, roster)
         roster.add(home)
         roster.add(away)
-        upcoming_phase_rows.append(row)
+        stored = dict(row)
+        stored["home_team"] = home
+        stored["away_team"] = away
+        upcoming_phase_rows.append(stored)
 
     if completed is None or getattr(completed, "empty", True):
         comp_completed = pd.DataFrame()
     else:
         comp_completed = completed.loc[completed["competition"] == competition].copy()
+
+    # Completed league-phase clubs belong on the roster even when the
+    # remaining-fixture fetch missed them (finished phase, or a name that
+    # only appears on results). Building the roster from upcoming alone
+    # dropped those results and left the projected table short of games.
+    for _, row in comp_completed.iterrows():
+        if not track._is_league_phase_cup_row(row, competition):
+            continue
+        home_raw = str(row.get("home_team") or "").strip()
+        away_raw = str(row.get("away_team") or "").strip()
+        if track._is_known_team(home_raw):
+            roster.add(_canon_team(home_raw, competition, mapping, roster) if roster else home_raw)
+        if track._is_known_team(away_raw):
+            roster.add(_canon_team(away_raw, competition, mapping, roster) if roster else away_raw)
 
     real_table = {}
     played_real = {}
@@ -452,8 +494,8 @@ def _build_real_and_pending(competition: str, completed: pd.DataFrame, upcoming:
         home = _canon_team(home_raw, competition, mapping, roster) if roster else home_raw
         away = _canon_team(away_raw, competition, mapping, roster) if roster else away_raw
         if roster and (home not in roster or away not in roster):
-            # Qualifying / wrong-competition / unresolved alias — skip.
-            continue
+            roster.add(home)
+            roster.add(away)
         if played_real.get(home, 0) >= max_matches or played_real.get(away, 0) >= max_matches:
             continue
         hg = track._numeric_int(row.get("actual_home_goals"), None)
@@ -496,16 +538,25 @@ def _make_predict_fn(predictions_index, rng_template=None):
         if ph + pd_ + pa <= 0:
             ph, pd_, pa = 0.46, 0.26, 0.28
         total = ph + pd_ + pa
-        pick = float(rng.random()) * total
-        if pick < ph:
-            result = "H"
-            hg, ag = 2, 1
-        elif pick < ph + pd_:
+        sampled = track._sample_fixture_outcome(
+            {
+                "home_team": home,
+                "away_team": away,
+                "prob_home": ph,
+                "prob_draw": pd_,
+                "prob_away": pa,
+                "pred_home_goals": None,
+                "pred_away_goals": None,
+            },
+            rng,
+            predictions_index,
+        )
+        if sampled is None:
+            hg, ag = 1, 1
             result = "D"
-            hg = ag = 1
         else:
-            result = "A"
-            hg, ag = 1, 2
+            hg, ag = sampled
+            result = "H" if hg > ag else "A" if ag > hg else "D"
         return hg, ag, {
             "predicted_result": result,
             "prob_home": ph,
@@ -561,22 +612,38 @@ def project_competition(competition: str, completed: pd.DataFrame, upcoming: pd.
     predictions_index = track._build_predictions_index(upcoming)
     predict_fn = _make_predict_fn(predictions_index)
 
-    real_rows = _table_rows_from_stats(competition, real_table, None, 0)
+    phase_complete = bool(real_table) and all(
+        int(stats.get("PlayedReal") or 0) >= max_matches for stats in real_table.values()
+    )
     if not pending_rows:
         _progress(f"[uefa] {competition}: live table only ({len(real_table)} teams, 0 pending)")
-        # Still run knockout odds from the live table alone (deterministic ranking).
+        # Publish the live table with sim_runs > 1 so /api/cup-data keeps it.
+        # A finished league phase locks each club on its current position.
+        publish_runs = max(2, TABLE_SIMS // 5)
+        pos_counts = None
+        if phase_complete:
+            pos_counts = defaultdict(lambda: defaultdict(int))
+            for pos, (team, _stats) in enumerate(_rank_items(real_table), start=1):
+                pos_counts[team][pos] = publish_runs
+        real_rows = _table_rows_from_stats(
+            competition, real_table, pos_counts, publish_runs if phase_complete else 0
+        )
+        if not phase_complete:
+            for row in real_rows:
+                row["sim_runs"] = publish_runs
         finish_counts = uefa_ko.empty_finish_counts(list(real_table.keys()))
-        for _ in range(max(1, TABLE_SIMS // 5)):
+        for _ in range(publish_runs):
             ranked = [t for t, _ in _rank_items(real_table)]
             sim = uefa_ko.simulate_knockout_from_table(ranked, rng, predict_fn)
             uefa_ko.accumulate_finish_counts(finish_counts, sim, list(real_table.keys()))
-        finish_probs = uefa_ko.finish_counts_to_probabilities(finish_counts, max(1, TABLE_SIMS // 5))
+        finish_probs = uefa_ko.finish_counts_to_probabilities(finish_counts, publish_runs)
         illustrative = uefa_ko.simulate_knockout_from_table(
             [t for t, _ in _rank_items(real_table)], rng, predict_fn
         )
-        return real_rows, real_rows, finish_probs, illustrative, 0
+        return real_rows, real_rows, finish_probs, illustrative, publish_runs
 
     runs = max(1, TABLE_SIMS)
+    real_rows = _table_rows_from_stats(competition, real_table, None, 0)
     _progress(
         f"[uefa] {competition}: {runs} sims, {len(pending_rows)} pending, "
         f"{len(real_table)} teams (cap {max_matches})"
@@ -626,6 +693,23 @@ def project_competition(competition: str, completed: pd.DataFrame, upcoming: pd.
     avg_table = {}
     for team, sums in stat_sums.items():
         avg_table[team] = {k: int(round(v / runs)) for k, v in sums.items()}
+        # Independent rounding of W/D/L can invent a ninth game. Keep the
+        # simulated games-played total and rebuild a consistent record.
+        played = max(0, int(round(sums.get("P", 0) / runs)))
+        wins = max(0, int(avg_table[team].get("W", 0)))
+        draws = max(0, int(avg_table[team].get("D", 0)))
+        if wins + draws > played:
+            draws = max(0, played - wins)
+        if wins > played:
+            wins = played
+            draws = 0
+        losses = played - wins - draws
+        avg_table[team]["P"] = played
+        avg_table[team]["W"] = wins
+        avg_table[team]["D"] = draws
+        avg_table[team]["L"] = losses
+        avg_table[team]["Pts"] = 3 * wins + draws
+        avg_table[team]["GD"] = int(avg_table[team].get("GF", 0)) - int(avg_table[team].get("GA", 0))
         if team in real_table:
             avg_table[team]["PlayedReal"] = real_table[team].get("PlayedReal", 0)
     projected_rows = _table_rows_from_stats(competition, avg_table, pos_counts, runs)
@@ -755,6 +839,7 @@ def refresh_uefa_cup_projections() -> dict:
         )
         all_projected.extend(projected)
         all_real.extend(real)
+        _write_current_season_roster(competition, real)
         brackets["competitions"][competition] = _bracket_payload(
             competition,
             finish_probs,

@@ -200,6 +200,7 @@ def _batch_load_all_games() -> dict[str, list[dict]]:
                     "status": "post",
                     "round": str(g.get("round", "") or g.get("stage", "")).strip(),
                     "stage": str(g.get("stage", "")).strip(),
+                    "season_slug": str(g.get("season_slug", "")).strip(),
                     "group": str(g.get("group", "")).strip(),
                     "match_date": str(g.get("match_date", "")).strip()[:10],
                     "match_datetime_utc": str(g.get("match_datetime_utc", "")).strip(),
@@ -1635,10 +1636,18 @@ def classify_match_stage(game: dict, comp_name: str, team_to_group: dict[str, st
             return "group" if gh == ga else "knockout"
 
     if fmt and fmt.get("format") == "league_phase_then_knockout":
-        if "league phase" in round_lower or "league-phase" in round_lower:
+        phase_blob = " ".join(
+            str(game.get(key) or "")
+            for key in ("round", "stage", "season_slug", "group")
+        ).lower()
+        if "league phase" in phase_blob or "league-phase" in phase_blob or "league_phase" in phase_blob:
             return "group"
-        if KNOCKOUT_ROUND_RE.search(round_lower):
+        if KNOCKOUT_ROUND_RE.search(phase_blob) or any(
+            tok in phase_blob for tok in ("qualifying", "qualification", "playoff", "play-off")
+        ):
             return "knockout"
+        # Live-poller rows historically stored a blank round. Those games are
+        # still league-phase results unless a knockout marker is present.
         return "group"
 
     return "league"
@@ -2537,7 +2546,12 @@ def filter_games_to_active_season(
 
     base_comp, _view = resolve_competition_query(competition)
     try:
-        start, end = sc.fixture_search_bounds(base_comp, reference_date=reference_date)
+        if base_comp in _UEFA_COMPETITIONS:
+            # League-phase tables start in September. July/August rows are
+            # qualifying ties and must not enter the 36-team table.
+            start, end = sc.european_cup_table_season_bounds(reference_date)
+        else:
+            start, end = sc.fixture_search_bounds(base_comp, reference_date=reference_date)
     except Exception:
         return list(games)
 
