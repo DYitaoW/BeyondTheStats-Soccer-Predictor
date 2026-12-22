@@ -141,6 +141,16 @@ class NflApiTests(unittest.TestCase):
         self.assertEqual(favorite["american"], -400)
         self.assertAlmostEqual(favorite["decimal"], 1.25, places=3)
 
+    def test_nfl_index_lists_routes_and_status(self):
+        for path in ("/api/nfl", "/api/nfl/"):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.text)
+            payload = response.json()
+            self.assertTrue(payload["ok"])
+            self.assertIn("GET /api/nfl/status", payload["endpoints"])
+            self.assertIn("GET /api/nfl/matchup?team_a=BUF&team_b=MIA", payload["endpoints"])
+            self.assertTrue(payload.get("model_ready"))
+
     def test_matchup_uses_scheduled_home_team(self):
         response = self.client.get("/api/nfl/matchup", params={"team_a": "Bills", "team_b": "Dolphins"})
         self.assertEqual(response.status_code, 200, response.text)

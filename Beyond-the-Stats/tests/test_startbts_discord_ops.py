@@ -135,7 +135,8 @@ class StartbtsDiscordModeTests(unittest.TestCase):
         self.assertGreaterEqual(len(order), 2)
         self.assertEqual(order[0], "bot")
         self.assertIn("launchd", order)
-        nfl_ready.assert_called_once_with(app)
+        self.assertGreaterEqual(nfl_ready.call_count, 1)
+        nfl_ready.assert_called_with(app)
         queue_nfl.assert_called_once_with(app)
 
     def test_resolve_app_dir_uses_launchd_install(self):

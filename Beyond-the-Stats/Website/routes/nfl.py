@@ -16,6 +16,31 @@ def _nfl():
     return service
 
 
+NFL_ENDPOINTS = (
+    "GET /api/nfl",
+    "GET /api/nfl/status",
+    "GET /api/nfl/matchup?team_a=BUF&team_b=MIA",
+    "GET /api/nfl/team?team=BUF",
+    "GET /api/nfl/tables",
+    "GET /api/nfl/pipeline",
+    "POST /api/nfl/refresh",
+    "POST /api/nfl/retrain",
+    "POST /api/nfl/train",
+)
+
+
+@nfl_bp.get("/api/nfl")
+@nfl_bp.get("/api/nfl/")
+def api_nfl_index():
+    """List NFL routes and include the current store status."""
+    try:
+        payload = dict(_nfl().nfl_status())
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc), "endpoints": list(NFL_ENDPOINTS)}), 500
+    payload["endpoints"] = list(NFL_ENDPOINTS)
+    return jsonify(payload)
+
+
 @nfl_bp.get("/api/nfl/status")
 def api_nfl_status():
     try:

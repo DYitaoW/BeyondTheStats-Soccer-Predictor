@@ -231,8 +231,25 @@ def restart_launchd_service(app_dir: Path) -> bool:
             break
         time.sleep(1.0)
 
+    if healthy and not report_nfl_ready(app_dir):
+        print("[!] NFL routes are missing from the process on port 8000. Reloading the backend again.")
+        subprocess.run(
+            ["launchctl", "kickstart", "-k", f"gui/{uid}/{service_label}"],
+            capture_output=True,
+            text=True,
+        )
+        healthy = False
+        msg = ""
+        for _ in range(30):
+            healthy, msg = check_health(8000, timeout=1.5)
+            if healthy:
+                break
+            time.sleep(1.0)
+
     if healthy:
-        report_nfl_ready(app_dir)
+        if not report_nfl_ready(app_dir):
+            print("[!] NFL API is still missing after the backend reload.")
+            _print_port_listener(8000)
         queue_nfl_after_soccer(app_dir)
         print("\n========================================================")
         print("  Backend is UP and healthy on port 8000!")
@@ -368,6 +385,26 @@ def _queue_nfl_retrain(app_dir: Path) -> None:
         print(f"[+] NFL retrain queued after soccer: {body[:180]}")
     except Exception as exc:
         print(f"[!] Could not queue NFL retrain: {exc}")
+
+
+def _print_port_listener(port: int) -> None:
+    """Show which process is still answering on the backend port."""
+    commands = (
+        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"],
+        ["ss", "-ltnp"],
+    )
+    for cmd in commands:
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            continue
+        lines = [line for line in (result.stdout or "").splitlines() if str(port) in line or line.startswith("COMMAND")]
+        if lines:
+            print(f"    Listener on port {port}:")
+            for line in lines[:6]:
+                print(f"      {line}")
+            return
+    print(f"    Could not identify the process listening on port {port}.")
 
 
 def check_nfl_status(port: int = 8000, timeout: float = 8.0) -> tuple[bool, str]:
