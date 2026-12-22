@@ -26,15 +26,15 @@ Play-by-play files are not loaded in this first pass. The weekly player file alr
 
 `GET /api/nfl/matchup?team_a=BUF&team_b=MIA` returns each side's win probability, decimal odds, and American odds. If those teams have a game on the current schedule, the scheduled home team is used. The reply also includes each team's season offense and defense ranks and the listed quarterback, including whether that quarterback is a backup or ruled out.
 
-`GET /api/nfl/team?team=BUF` and `GET /api/nfl/team/BUF` return the NFL team page: standing, division table, offense and defense ranks, quarterback, leading passer/rusher/receiver, recent games, upcoming games, next-game odds, and playoff odds. `/api/team/Bills`, `/api/team/Bills/overview`, and `/api/team-overview?team=BUF` return that same NFL page instead of an empty soccer team payload.
+`GET /api/nfl/team?team=BUF` and `GET /api/nfl/team/BUF` return the NFL team page: standing, regular division table, projected division table, offense and defense ranks, quarterback, leading passer/rusher/receiver, recent games, upcoming games, next-game odds, and playoff odds. `/api/team/Bills`, `/api/team/Bills/overview`, and `/api/team-overview?team=BUF` return that same NFL page instead of an empty soccer team payload.
 
 `GET /api/nfl/standings` and `GET /api/nfl/tables/real` return the live real tables, each team's season profile and quarterback, that team's leading passer, rusher, and receiver, and league leaders in passing, rushing, and receiving yards.
 
-`GET /api/nfl/tables/projected` returns the simulated season tables and odds grouped by division, conference, and overall. Each row includes `projected_wins`, `projected_losses`, `projected_record`, and `bye_pct`, the chance of the first-round playoff bye.
+`GET /api/nfl/tables/projected` returns the simulated season tables and odds grouped by division, conference, and overall. It also returns the regular division tables from completed games under `real`, and the projected division tables under `projected.conferences`, `conferences`, and `divisions` (`AFC East`). Each projected row includes `projected_wins`, `projected_losses`, `projected_record`, `current_record`, and `bye_pct`, the chance of the first-round playoff bye.
 
-`GET /api/nfl/playoffs` returns the current and projected playoff seeds, the projected bracket, stage odds, bye odds, and the most likely conference and Super Bowl winners.
+`GET /api/nfl/playoffs` returns the current and projected playoff seeds, the projected bracket, stage odds, bye odds, and the most likely conference and Super Bowl winners. It also includes the regular division tables and the projected division tables.
 
-`GET /api/nfl/playoffs/bracket` returns the playoff bracket built from the most likely simulation results, through the Super Bowl.
+`GET /api/nfl/playoffs/bracket` returns the playoff bracket built from the most likely simulation results, through the Super Bowl, plus the regular and projected division tables.
 
 `GET /api/nfl/games` returns regular-season games. Query `week` for one NFL week, `date` or `gameday` for one date, and `team` for one club. With no filter it returns the next week that still has an unplayed game. `week=all` returns the season. Unplayed games include the projected winner from the season simulation when that snapshot is available.
 

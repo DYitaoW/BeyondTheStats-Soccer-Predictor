@@ -838,11 +838,15 @@ passing_yards, rushing_yards, receiving_yards
 ### `GET /api/nfl/tables/projected`
 
 ```text
-ok, season, simulation_runs, remaining_games, projected, odds, note
+ok, season, simulation_runs, remaining_games, real, projected,
+conferences, overall, divisions, odds, bye_odds, note
 ```
 
-`projected.overall` and `projected.conferences` use the same grouping as
-the real tables. Each projected row includes:
+`real` is the regular standing from completed games, including the eight
+division tables under `real.conferences.<conf>.divisions`.
+`projected.overall`, `projected.conferences`, top-level `conferences`,
+and `divisions` (`AFC East`) use the same grouping as the real tables.
+Each projected row includes:
 
 ```text
 team, name, conference, division, expected_wins, expected_losses,
@@ -854,6 +858,7 @@ division_rank, conference_rank, overall_rank
 ```
 
 `projected_wins` and `projected_losses` are the simulated season record.
+`current_record` is the club's regular-season record so far.
 `bye_pct` is the chance of the first-round playoff bye. The projected
 response also includes `bye_odds`, sorted by that chance.
 
@@ -866,9 +871,13 @@ response also includes `bye_odds`, sorted by that chance.
 ### `GET /api/nfl/playoffs`
 
 ```text
-ok, season, simulation_runs, remaining_games, playoffs, playoff_odds,
-playoff_picture
+ok, season, simulation_runs, remaining_games, real, projected,
+conferences, divisions, playoffs, playoff_odds, playoff_picture,
+bye_odds, bracket
 ```
+
+`real` and `conferences` are the regular division tables.
+`projected` includes the projected division tables.
 
 `playoff_picture` and `playoffs.real_seeds` are the current conference
 seeds: `{conference, seeds: [{seed, team, name, division_winner}]}`.
@@ -978,11 +987,11 @@ next_game, odds, projected
 ```
 
 `projected` has `projected_wins`, `projected_losses`, `projected_record`,
-and `bye_pct`.
+`bye_pct`, and `division_table` for that club's projected division.
 
 `sport` is `nfl`. `standing` uses the overall real-table row.
-`division_table` is that club's division. `profile`, `qb`, `players`, and
-`odds` match the standings and playoff shapes above.
+`division_table` is that club's regular division table. `profile`, `qb`,
+`players`, and `odds` match the standings and playoff shapes above.
 
 `recent_games[]`:
 

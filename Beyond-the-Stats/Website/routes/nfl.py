@@ -295,6 +295,11 @@ def _filter_tables(payload: dict, conference: str, division: str):
         section_payload["overall"] = [
             row for row in (payload.get(section) or {}).get("overall") or [] if row.get("conference") == conference
         ]
+        section_payload["divisions"] = {
+            name: rows
+            for name, rows in ((payload.get(section) or {}).get("divisions") or {}).items()
+            if name.startswith(conference + " ")
+        }
         filtered[section] = section_payload
     filtered["overall"] = [row for row in payload.get("overall") or [] if row.get("conference") == conference]
     filtered["playoff_odds"] = [row for row in payload.get("playoff_odds") or [] if row.get("conference") == conference]
@@ -316,6 +321,12 @@ def _filter_tables(payload: dict, conference: str, division: str):
         name: rows for name, rows in (odds.get("divisions") or {}).items() if name.startswith(conference + " ")
     }
     filtered["odds"] = odds
+    if payload.get("divisions"):
+        filtered["divisions"] = {
+            name: rows
+            for name, rows in (payload.get("divisions") or {}).items()
+            if name.startswith(conference + " ")
+        }
     if division:
         divisions = ((filtered.get("conferences") or {}).get(conference) or {}).get("divisions") or {}
         if not divisions:
@@ -334,8 +345,11 @@ def _filter_tables(payload: dict, conference: str, division: str):
             conf_block["table"] = div_rows
             section_payload["conferences"] = {conference: conf_block}
             section_payload["overall"] = [row for row in section_payload.get("overall") or [] if row.get("division") == division]
+            section_payload["divisions"] = {f"{conference} {division}": div_rows}
             filtered[section] = section_payload
         filtered["conferences"] = {conference: {"divisions": {division: divisions[division]}, "table": divisions[division]}}
+        if "divisions" in filtered:
+            filtered["divisions"] = {f"{conference} {division}": divisions[division]}
         filtered["overall"] = [row for row in filtered.get("overall") or [] if row.get("division") == division]
         filtered["playoff_odds"] = [row for row in filtered.get("playoff_odds") or [] if row.get("division") == division]
         if filtered.get("odds"):

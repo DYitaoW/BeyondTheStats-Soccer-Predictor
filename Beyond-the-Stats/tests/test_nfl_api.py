@@ -255,14 +255,24 @@ class NflApiTests(unittest.TestCase):
         self.assertEqual(projected.status_code, 200, projected.text)
         projected_payload = projected.json()
         self.assertIn("projected", projected_payload)
-        self.assertNotIn("real", projected_payload)
+        self.assertIn("real", projected_payload)
+        self.assertEqual(
+            {row["team"] for row in projected_payload["real"]["conferences"]["AFC"]["divisions"]["East"]},
+            {"BUF", "MIA", "NE", "NYJ"},
+        )
+        self.assertEqual(
+            {row["team"] for row in projected_payload["projected"]["conferences"]["AFC"]["divisions"]["East"]},
+            {"BUF", "MIA", "NE", "NYJ"},
+        )
         self.assertTrue(projected_payload["projected"]["conferences"]["AFC"]["table"])
+        self.assertIn("w", projected_payload["real"]["conferences"]["AFC"]["divisions"]["East"][0])
 
         playoffs = self.client.get("/api/nfl/playoffs", params={"runs": "100", "conference": "NFC"})
         self.assertEqual(playoffs.status_code, 200, playoffs.text)
         playoff_payload = playoffs.json()
         self.assertIn("playoffs", playoff_payload)
-        self.assertNotIn("projected", playoff_payload)
+        self.assertIn("projected", playoff_payload)
+        self.assertTrue(playoff_payload["real"]["conferences"]["NFC"]["divisions"]["West"])
         self.assertTrue(playoff_payload["playoffs"]["stage_odds"])
         self.assertTrue(all(row["conference"] == "NFC" for row in playoff_payload["playoffs"]["stage_odds"]))
 
@@ -348,6 +358,39 @@ class NflApiTests(unittest.TestCase):
         self.assertIn("bye_pct", bills)
         self.assertTrue(payload["bye_odds"])
         self.assertIn("bye_pct", payload["bye_odds"][0])
+        east = payload["projected"]["conferences"]["AFC"]["divisions"]["East"]
+        self.assertEqual({row["team"] for row in east}, {"BUF", "MIA", "NE", "NYJ"})
+        self.assertEqual({row["team"] for row in payload["divisions"]["AFC East"]}, {"BUF", "MIA", "NE", "NYJ"})
+        regular_east = payload["real"]["conferences"]["AFC"]["divisions"]["East"]
+        self.assertEqual({row["team"] for row in regular_east}, {"BUF", "MIA", "NE", "NYJ"})
+        self.assertTrue(all("w" in row and "l" in row and "division_rank" in row for row in regular_east))
+        bills = next(row for row in east if row["team"] == "BUF")
+        self.assertIn("current_record", bills)
+        self.assertIn("projected_record", bills)
+
+    def test_playoffs_and_team_page_include_division_tables(self):
+        playoffs = self.client.get("/api/nfl/playoffs", params={"runs": "100"})
+        self.assertEqual(playoffs.status_code, 200, playoffs.text)
+        playoff_payload = playoffs.json()
+        self.assertEqual(
+            {row["team"] for row in playoff_payload["real"]["conferences"]["NFC"]["divisions"]["West"]},
+            {"ARI", "LA", "SF", "SEA"},
+        )
+        self.assertEqual(
+            {row["team"] for row in playoff_payload["projected"]["divisions"]["AFC North"]},
+            {"BAL", "CIN", "CLE", "PIT"},
+        )
+        bracket = self.client.get("/api/nfl/playoffs/bracket", params={"runs": "100"})
+        self.assertEqual(bracket.status_code, 200, bracket.text)
+        self.assertTrue(bracket.json()["real"]["conferences"]["AFC"]["divisions"]["East"])
+        team = self.client.get("/api/nfl/team/BUF")
+        self.assertEqual(team.status_code, 200, team.text)
+        team_payload = team.json()
+        self.assertEqual({row["team"] for row in team_payload["division_table"]}, {"BUF", "MIA", "NE", "NYJ"})
+        self.assertEqual(
+            {row["team"] for row in team_payload["projected"]["division_table"]},
+            {"BUF", "MIA", "NE", "NYJ"},
+        )
 
     def test_games_can_be_queried_by_week_and_date(self):
         season = ingest_season()

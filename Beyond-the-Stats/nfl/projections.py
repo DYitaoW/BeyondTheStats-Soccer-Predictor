@@ -132,6 +132,8 @@ def playoff_bracket(*, runs: Optional[int] = None) -> dict:
     bracket = playoffs.get("bracket") or {}
     if not bracket:
         bracket = _fallback_bracket(tables)
+    real = tables.get("real") or {}
+    projected = tables.get("projected") or {}
     return {
         "ok": True,
         "season": tables.get("season"),
@@ -139,6 +141,10 @@ def playoff_bracket(*, runs: Optional[int] = None) -> dict:
         "bye_odds": playoffs.get("bye_odds") or [],
         "bracket": bracket,
         "winners": playoffs.get("winners") or {},
+        "real": real,
+        "projected": projected,
+        "conferences": real.get("conferences"),
+        "divisions": real.get("divisions"),
     }
 
 
