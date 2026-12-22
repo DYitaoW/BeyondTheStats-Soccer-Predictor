@@ -787,56 +787,147 @@ class BackendServer:
         """
         log_path = self.config.log_dir / f"watcher-{datetime.now():%Y%m%d-%H%M%S}.log"
         log_fh = log_path.open("w", encoding="utf-8")
-        cmd_global = [
-            sys.executable,
-            str(EUROPE_FILES_DIR / "Predict_Upcoming_Matchweek.py"),
-            "--window-days",
-            str(self.config.watcher_window_days),
-        ]
-        cmd_mls = [
-            sys.executable,
-            str(MLS_FILES_DIR / "Predict_Upcoming_Matchweek.py"),
-            "--window-days",
-            str(self.config.watcher_window_days),
-        ]
-        cmd_extra = [
-            sys.executable,
-            str(EXTRA_FILES_DIR / "Predict_Upcoming_Matchweek.py"),
-            "--window-days",
-            str(self.config.watcher_window_days),
-        ]
+        window_days = str(self.config.watcher_window_days)
+        api_token = self._football_data_api_token()
+        child_env = self._child_process_env()
+        cmd_global = self._upcoming_refresh_cmd(
+            EUROPE_FILES_DIR / "Predict_Upcoming_Matchweek.py",
+            window_days,
+            api_token,
+        )
+        cmd_mls = self._upcoming_refresh_cmd(
+            MLS_FILES_DIR / "Predict_Upcoming_Matchweek.py",
+            window_days,
+            api_token,
+        )
+        cmd_extra = self._upcoming_refresh_cmd(
+            EXTRA_FILES_DIR / "Predict_Upcoming_Matchweek.py",
+            window_days,
+            api_token,
+        )
         failed_steps: list[str] = []
         try:
             for cmd in (cmd_global, cmd_mls, cmd_extra):
-                LOG.info("[watcher] %s", " ".join(str(c) for c in cmd))
+                LOG.info("[watcher] %s", self._format_cmd(cmd))
                 proc = subprocess.run(
-                    cmd, cwd=str(PROJECT_ROOT), stdout=log_fh, stderr=subprocess.STDOUT
+                    cmd,
+                    cwd=str(PROJECT_ROOT),
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    env=child_env,
                 )
                 if proc.returncode != 0:
-                    LOG.warning("[watcher] step %s exited with %d", cmd[-2], proc.returncode)
-                    failed_steps.append(f"{Path(str(cmd[-2])).name} rc={proc.returncode}")
+                    label = self._watcher_step_label(cmd, proc.returncode)
+                    LOG.warning("[watcher] step %s", label)
+                    failed_steps.append(label)
             # Settle live results so newly-completed matches move into the
             # accuracy history and the website's "settled" counts update.
             settle_cmd = [sys.executable, str(LIVE_RESULTS_UPDATER)]
-            LOG.info("[watcher] %s", " ".join(str(c) for c in settle_cmd))
+            LOG.info("[watcher] %s", self._format_cmd(settle_cmd))
             settle_proc = subprocess.run(
-                settle_cmd, cwd=str(PROJECT_ROOT), stdout=log_fh, stderr=subprocess.STDOUT
+                settle_cmd,
+                cwd=str(PROJECT_ROOT),
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                env=child_env,
             )
             if settle_proc.returncode != 0:
-                failed_steps.append(f"{Path(str(LIVE_RESULTS_UPDATER)).name} rc={settle_proc.returncode}")
+                failed_steps.append(
+                    self._watcher_step_label(settle_cmd, settle_proc.returncode)
+                )
             if failed_steps:
+                log_fh.flush()
+                fields = {
+                    "Changed": str(changed_path) if changed_path else "unknown",
+                    "Failed steps": ", ".join(failed_steps),
+                    "Log": str(log_path),
+                }
+                excerpt = ""
+                try:
+                    from shared.discord_ops import excerpt_failure_log
+
+                    excerpt = excerpt_failure_log(log_path)
+                except Exception:
+                    LOG.exception("[watcher] failed to read watcher log excerpt")
+                if excerpt:
+                    fields["Error"] = excerpt
                 self._notify_ops(
                     "watcher_failed",
                     "Fixture watcher refresh failed",
                     description="A light upcoming-matchweek refresh exited with an error.",
                     level="error",
-                    fields={
-                        "Changed": str(changed_path) if changed_path else "unknown",
-                        "Failed steps": ", ".join(failed_steps),
-                    },
+                    fields=fields,
                 )
         finally:
             log_fh.close()
+
+    def _football_data_api_token(self) -> str:
+        """Return the same football-data token the daily pipeline uses."""
+        env_token = os.environ.get("FOOTBALL_DATA_API_TOKEN", "").strip()
+        if env_token:
+            return env_token
+        keys_file = EUROPE_FILES_DIR / "local_api_keys.json"
+        if not keys_file.is_file():
+            return ""
+        try:
+            payload = json.loads(keys_file.read_text(encoding="utf-8"))
+        except Exception:
+            return ""
+        return str(payload.get("FOOTBALL_DATA_API_TOKEN", "")).strip()
+
+    def _child_process_env(self) -> dict[str, str]:
+        env = {
+            **os.environ,
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONUNBUFFERED": "1",
+        }
+        try:
+            import certifi
+
+            env.setdefault("SSL_CERT_FILE", certifi.where())
+        except Exception:
+            pass
+        return env
+
+    @staticmethod
+    def _upcoming_refresh_cmd(script: Path, window_days: str, api_token: str) -> list[str]:
+        cmd = [
+            sys.executable,
+            str(script),
+            "--window-days",
+            str(window_days),
+        ]
+        if api_token:
+            cmd.extend(["--api-token", api_token])
+        return cmd
+
+    @staticmethod
+    def _format_cmd(cmd: list) -> str:
+        parts: list[str] = []
+        hide_next = False
+        for item in cmd:
+            text = str(item)
+            if hide_next:
+                parts.append("***")
+                hide_next = False
+                continue
+            parts.append(text)
+            if text == "--api-token":
+                hide_next = True
+        return " ".join(parts)
+
+    @staticmethod
+    def _watcher_step_label(cmd: list, returncode: int) -> str:
+        script = Path(str(cmd[1])) if len(cmd) > 1 else Path("step")
+        region = {
+            EUROPE_FILES_DIR.resolve(): "europe",
+            MLS_FILES_DIR.resolve(): "mls",
+            EXTRA_FILES_DIR.resolve(): "extra",
+        }.get(script.parent.resolve() if script.parent.exists() else script.parent, "")
+        if script.name == Path(str(LIVE_RESULTS_UPDATER)).name:
+            region = "settle"
+        label = f"{region} {script.name}".strip()
+        return f"{label} rc={returncode}"
 
     # ------------------------------------------------------------------
     # Scheduler loop
@@ -1040,6 +1131,18 @@ class BackendServer:
                 if len(failed) > 8:
                     preview += f" (+{len(failed) - 8} more)"
                 fields["Failed steps"] = preview
+            if not ok:
+                try:
+                    from shared.discord_ops import excerpt_failure_log
+                    from shared.pipeline_log import log_path as pipeline_log_path
+
+                    log_file = pipeline_log_path()
+                    fields["Log"] = str(log_file)
+                    excerpt = excerpt_failure_log(log_file)
+                    if excerpt:
+                        fields["Error"] = excerpt
+                except Exception:
+                    LOG.exception("[discord] pipeline failure log excerpt failed")
             if should_notify_pipeline_event(trigger, phase="finished", ok=ok):
                 self._notify_ops(
                     "pipeline_finished",

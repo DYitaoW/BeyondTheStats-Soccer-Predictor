@@ -318,6 +318,13 @@ def espn_scan_day_count(
     return max(1, int((end - ref).days) + 1)
 
 
+# football-data.org documents date filters with a 10-day sample
+# (dateFrom=2022-01-01, dateTo=2022-01-10) and rejects longer ranges
+# with HTTP 400. ``dateTo`` is also exclusive.
+FOOTBALL_DATA_MAX_DATE_RANGE_DAYS = 10
+UPCOMING_FOOTBALL_DATA_STATUSES = frozenset({"SCHEDULED", "TIMED"})
+
+
 def football_data_api_date_params(
     competition_name: str,
     reference_date=None,
@@ -336,6 +343,42 @@ def football_data_api_date_params(
         "dateFrom": start.strftime("%Y-%m-%d"),
         "dateTo": end.strftime("%Y-%m-%d"),
     }
+
+
+def football_data_upcoming_query_params(
+    competition_name: str,
+    reference_date=None,
+    *,
+    is_cup: bool = False,
+    cup_lookahead_days: int = DEFAULT_CUP_LOOKAHEAD_DAYS,
+) -> dict[str, str]:
+    """Query params for an upcoming-match list.
+
+    Season-long windows omit ``dateFrom`` / ``dateTo`` so the API returns the
+    current season. Callers still drop past matches and apply
+    :func:`filter_fixtures_to_bounds`. Short windows keep an exclusive
+    ``dateTo``.
+    """
+    start, end = fixture_search_bounds(
+        competition_name,
+        reference_date=reference_date,
+        is_cup=is_cup,
+        cup_lookahead_days=cup_lookahead_days,
+    )
+    span_days = int((end.normalize() - start.normalize()).days)
+    if span_days > FOOTBALL_DATA_MAX_DATE_RANGE_DAYS:
+        return {}
+    exclusive_end = end.normalize() + pd.Timedelta(days=1)
+    return {
+        "dateFrom": start.strftime("%Y-%m-%d"),
+        "dateTo": exclusive_end.strftime("%Y-%m-%d"),
+    }
+
+
+def is_upcoming_football_data_match(match) -> bool:
+    """Keep scheduled and timed fixtures; drop finished or in-play rows."""
+    status = str((match or {}).get("status") or "").strip().upper()
+    return not status or status in UPCOMING_FOOTBALL_DATA_STATUSES
 
 
 def filter_fixtures_to_bounds(

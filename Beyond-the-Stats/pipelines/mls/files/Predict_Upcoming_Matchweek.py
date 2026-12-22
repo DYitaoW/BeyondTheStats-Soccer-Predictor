@@ -45,6 +45,7 @@ import Predict_Match as pm
 if PROJECT_DIR not in sys.path:
     sys.path.insert(0, PROJECT_DIR)
 
+import football_data_api as fda
 import season_calendar
 import team_mapping_groups as tmg
 MLS_FILES_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -840,26 +841,44 @@ def load_upcoming_matchweek_fixtures_from_espn(
     ).reset_index(drop=True)
 
 
+def _http_error_detail(error: urllib.error.HTTPError) -> str:
+    try:
+        body = error.read().decode("utf-8", errors="replace").strip()
+    except Exception:
+        body = ""
+    body = " ".join(body.split())
+    if len(body) > 240:
+        body = body[:239] + "…"
+    return body
+
+
 def load_upcoming_matchweek_fixtures_from_api(api_token, window_days):
     today = pd.Timestamp(datetime.now(UTC).date())
     headers = {"X-Auth-Token": api_token}
-    date_params = season_calendar.football_data_api_date_params(
+    query_params = season_calendar.football_data_upcoming_query_params(
         MLS_COMPETITION_NAME,
         reference_date=today,
     )
-    query = urllib.parse.urlencode({"status": "SCHEDULED", **date_params}, doseq=True)
-    url = f"{FOOTBALL_DATA_API_BASE}/competitions/{MLS_COMPETITION_CODE}/matches?{query}"
+    query = urllib.parse.urlencode(query_params, doseq=True)
+    url = f"{FOOTBALL_DATA_API_BASE}/competitions/{MLS_COMPETITION_CODE}/matches"
+    if query:
+        url = f"{url}?{query}"
 
     try:
-        data = fetch_json(url, headers=headers, timeout=45)
+        data = fda.fetch_json(
+            url,
+            headers=headers,
+            timeout=45,
+            competition_name=MLS_COMPETITION_NAME,
+        )
     except urllib.error.HTTPError as error:
-        if error.code in {401, 403}:
-            print(
-                f"football-data.org returned {error.code} for MLS. "
-                "Falling back to football-data.co.uk / ESPN sources."
-            )
-            return pd.DataFrame()
-        raise RuntimeError(f"Could not fetch MLS fixtures from API (HTTP {error.code}).") from error
+        detail = _http_error_detail(error)
+        suffix = f": {detail}" if detail else ""
+        print(
+            f"football-data.org returned HTTP {error.code} for MLS{suffix}. "
+            "Falling back to football-data.co.uk / ESPN sources."
+        )
+        return pd.DataFrame()
     except Exception as error:
         print(f"Could not fetch MLS fixtures from API ({error}). Falling back to football-data.co.uk source.")
         return load_upcoming_matchweek_fixtures_from_csv_fallback(window_days)
@@ -870,6 +889,8 @@ def load_upcoming_matchweek_fixtures_from_api(api_token, window_days):
 
     rows = []
     for match in matches:
+        if not season_calendar.is_upcoming_football_data_match(match):
+            continue
         home_team = ((match.get("homeTeam") or {}).get("name") or "").strip()
         away_team = ((match.get("awayTeam") or {}).get("name") or "").strip()
         utc_date = match.get("utcDate")

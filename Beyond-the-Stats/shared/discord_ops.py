@@ -377,6 +377,59 @@ def _truncate(value: Any, limit: int) -> str:
     return text[: max(0, limit - 1)] + "…"
 
 
+_FAILURE_LOG_MARKERS = (
+    "Traceback (most recent call last)",
+    "RuntimeError:",
+    "HTTPError:",
+    "HTTP Error",
+    "UnicodeEncodeError:",
+    "Error:",
+    "Exception:",
+    "failed with exit code",
+    "[ERROR]",
+    "[FAIL]",
+)
+
+
+def excerpt_failure_log(path: str | Path | None, *, limit: int = 900) -> str:
+    """Return the last error block from a log file, clipped for Discord."""
+    if not path:
+        return ""
+    file_path = Path(path)
+    if not file_path.is_file():
+        return ""
+    try:
+        lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception:
+        return ""
+    if not lines:
+        return ""
+    start = None
+    for idx, line in enumerate(lines):
+        if any(marker in line for marker in _FAILURE_LOG_MARKERS):
+            start = idx
+    if start is None:
+        chunk = lines[-24:]
+    else:
+        chunk = lines[max(0, start - 2) :]
+    excerpt = "\n".join(line.rstrip() for line in chunk).strip()
+    if len(excerpt) <= limit:
+        return excerpt
+    # Keep the end of the block: the exception type and message sit there.
+    return "…" + excerpt[-(limit - 1) :]
+
+
+def latest_matching_log(directory: str | Path, pattern: str) -> Optional[Path]:
+    """Return the newest file in *directory* matching *pattern*, if any."""
+    root = Path(directory)
+    if not root.is_dir():
+        return None
+    matches = [path for path in root.glob(pattern) if path.is_file()]
+    if not matches:
+        return None
+    return max(matches, key=lambda path: path.stat().st_mtime)
+
+
 def build_ops_payload(
     *,
     title: str,
@@ -394,7 +447,7 @@ def build_ops_payload(
             {
                 "name": _truncate(name, 256),
                 "value": _truncate(value, 1024),
-                "inline": True,
+                "inline": str(name) not in {"Error", "Log", "Failed steps", "Changed"},
             }
         )
     embed: dict[str, Any] = {
