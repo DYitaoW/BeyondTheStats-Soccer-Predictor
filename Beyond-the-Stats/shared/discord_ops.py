@@ -381,6 +381,50 @@ def flush_ops_notifications(timeout_s: float = 8.0) -> None:
         time.sleep(0.05)
 
 
+def mutation_api_token() -> str:
+    load_ops_env()
+    return (os.environ.get("MUTATION_API_TOKEN") or "").strip()
+
+
+def post_backend_admin(api_base: str, path: str, timeout_s: float = 15.0) -> tuple[int, Any]:
+    """POST a mutation-protected backend route using ``MUTATION_API_TOKEN``."""
+    token = mutation_api_token()
+    if not token:
+        return 0, {"ok": False, "error": "MUTATION_API_TOKEN is not set"}
+    base = (api_base or "http://127.0.0.1:8000").rstrip("/")
+    url = f"{base}{path if path.startswith('/') else '/' + path}"
+    try:
+        return _http_json(
+            "POST",
+            url,
+            payload={},
+            headers={
+                "X-Admin-Token": token,
+                "Authorization": f"Bearer {token}",
+            },
+            timeout=timeout_s,
+        )
+    except Exception as exc:
+        return 0, {"ok": False, "error": str(exc)}
+
+
+def fetch_backend_text(api_base: str, path: str, timeout_s: float = 6.0) -> tuple[int, str]:
+    base = (api_base or "http://127.0.0.1:8000").rstrip("/")
+    url = f"{base}{path if path.startswith('/') else '/' + path}"
+    try:
+        status, payload = _http_json("GET", url, timeout=timeout_s)
+    except Exception as exc:
+        return 0, str(exc)
+    if isinstance(payload, str):
+        return status, payload
+    if isinstance(payload, dict):
+        text = payload.get("text")
+        if isinstance(text, str) and text.strip():
+            return status, text
+        return status, json.dumps(payload, indent=2)
+    return status, "" if payload is None else str(payload)
+
+
 def fetch_backend_snapshot(api_base: str, timeout_s: float = 4.0) -> dict[str, Any]:
     """Read public health / refresh endpoints from the local backend."""
     base = (api_base or "http://127.0.0.1:8000").rstrip("/")

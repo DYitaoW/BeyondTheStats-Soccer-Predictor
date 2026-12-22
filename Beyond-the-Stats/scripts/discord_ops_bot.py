@@ -6,6 +6,8 @@ when Discord credentials are set. This process is the interactive half:
 
 - Answers ``!bts ping``, ``!bts status``, and ``!bts help`` in the configured
   channel (or a DM from ``DISCORD_OPS_USER_ID``).
+- Admin commands (``restart``, ``refresh``, ``retrain``, ``pipeline``, ``logs``)
+  run only for ``DISCORD_OPS_USER_ID``.
 - Polls ``/api/health`` and posts when the API goes down or comes back.
   That covers hard crashes the in-process notifier cannot announce.
 
@@ -20,6 +22,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -32,10 +35,12 @@ from shared.discord_ops import (  # noqa: E402
     BackendHealthWatch,
     discord_ops_configured,
     fetch_backend_snapshot,
+    fetch_backend_text,
     format_status_message,
     load_ops_env,
     notify_ops_event,
     now_et_label,
+    post_backend_admin,
 )
 
 LOG = logging.getLogger("discord.ops.bot")
@@ -72,17 +77,135 @@ def _message_allowed(channel_id: str, author_id: str, is_dm: bool) -> bool:
     return True
 
 
-def handle_command(content: str, api_base: str) -> str | None:
-    """Return a reply for a bot command, or None when the text is not a command."""
+ADMIN_COMMANDS = {"restart", "refresh", "retrain", "pipeline", "logs"}
+DISCORD_MESSAGE_LIMIT = 1800
+
+
+def parse_command(content: str) -> str | None:
     prefix = _command_prefix()
     text = (content or "").strip()
     if not text.lower().startswith(prefix.lower()):
         return None
     rest = text[len(prefix) :].strip()
-    command = (rest.split() or ["help"])[0].lower()
+    return (rest.split() or ["help"])[0].lower()
+
+
+def _admin_authorized(author_id: str) -> bool:
+    allowed = _allowed_user_id()
+    return bool(allowed) and str(author_id) == allowed
+
+
+def _clip(text: str, limit: int = DISCORD_MESSAGE_LIMIT) -> str:
+    value = (text or "").strip()
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 20)].rstrip() + "\n…(truncated)"
+
+
+def _format_admin_http(action: str, status: int, payload: object) -> str:
+    if isinstance(payload, dict):
+        if payload.get("ok"):
+            queued = payload.get("queued")
+            extra = " queued" if queued else ""
+            return f"{action} accepted{extra}."
+        error = payload.get("error") or payload.get("message") or payload
+        return f"{action} failed (HTTP {status}): {error}"
+    if status == 0:
+        return f"{action} failed: {payload}"
+    return f"{action} failed (HTTP {status}): {payload}"
+
+
+def format_pipeline_message(snapshot: dict) -> str:
+    pipeline = snapshot.get("pipeline") or {}
+    backend = pipeline.get("backend") or {}
+    failed = pipeline.get("failed_steps") or []
+    lines = [
+        f"Last refresh: `{snapshot.get('last_refresh_utc') or pipeline.get('last_refresh_utc') or 'unknown'}`",
+    ]
+    if backend:
+        lines.append(
+            "Last backend run: "
+            f"trigger=`{backend.get('trigger') or 'unknown'}` "
+            f"ok=`{backend.get('ok')}` rc=`{backend.get('return_code')}`"
+        )
+    steps = (pipeline.get("pipeline") or {}).get("steps") or {}
+    if steps:
+        passed = sum(1 for ok in steps.values() if ok)
+        lines.append(f"Steps: {passed}/{len(steps)} passed")
+    if failed:
+        preview = ", ".join(str(step) for step in failed[:12])
+        extra = "" if len(failed) <= 12 else f" (+{len(failed) - 12} more)"
+        lines.append(f"Failed steps: {preview}{extra}")
+    elif snapshot.get("ok"):
+        lines.append("Failed steps: none")
+    if not snapshot.get("ok"):
+        lines.insert(0, format_status_message(snapshot))
+    return "\n".join(lines)
+
+
+def read_recent_backend_logs(api_base: str, lines: int = 20) -> str:
+    status, text = fetch_backend_text(api_base, f"/api/pipeline/logs?tail={int(lines)}&format=text")
+    if status and status < 300 and text.strip():
+        return _clip(text)
+    candidates = (
+        SP_DIR / "Output" / "Logs" / "launchd_stderr.log",
+        SP_DIR / "Output" / "Logs" / "pipeline_latest.log",
+        SP_DIR / "Output" / "Logs" / "discord_ops_bot.log",
+    )
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except Exception:
+            continue
+        if content:
+            return _clip("\n".join(content[-max(1, lines) :]))
+    if status:
+        return f"No recent logs available (HTTP {status})."
+    return "No recent logs available."
+
+
+def startbts_script() -> Path | None:
+    for candidate in (SP_DIR / "startbts.py", SP_DIR.parent / "startbts.py"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def spawn_backend_restart() -> str:
+    script = startbts_script()
+    if script is None:
+        return "Could not find startbts.py to restart the backend."
+    log_path = SP_DIR / "Output" / "Logs" / "discord_ops_bot.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_fh = log_path.open("a", encoding="utf-8")
+    try:
+        subprocess.Popen(
+            [sys.executable, str(script)],
+            cwd=str(script.parent),
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except Exception as exc:
+        log_fh.close()
+        return f"Restart failed to start: {exc}"
+    log_fh.close()
+    return "Restarting the backend with startbts. The bot will come back if startbts manages it."
+
+
+def handle_command(content: str, api_base: str, author_id: str = "") -> str | None:
+    """Return a reply for a bot command, or None when the text is not a command."""
+    prefix = _command_prefix()
+    command = parse_command(content)
+    if command is None:
+        return None
     if command in {"help", "?"}:
         return (
             f"Commands: `{prefix} ping`, `{prefix} status`, `{prefix} help`.\n"
+            f"Admin (`DISCORD_OPS_USER_ID` only): `{prefix} restart`, `{prefix} refresh`, "
+            f"`{prefix} retrain`, `{prefix} pipeline`, `{prefix} logs`.\n"
             "The backend also posts when it starts, stops, or finishes a refresh."
         )
     if command == "ping":
@@ -90,6 +213,23 @@ def handle_command(content: str, api_base: str) -> str | None:
     if command in {"status", "health"}:
         snapshot = fetch_backend_snapshot(api_base)
         return format_status_message(snapshot)
+    if command in ADMIN_COMMANDS:
+        if not _allowed_user_id():
+            return "Admin commands need `DISCORD_OPS_USER_ID` in `.env`."
+        if not _admin_authorized(author_id):
+            return "Admin commands are limited to the configured Discord ops user."
+        if command == "restart":
+            return "Restarting the backend now."
+        if command == "refresh":
+            status, payload = post_backend_admin(api_base, "/api/refresh")
+            return _format_admin_http("Refresh", status, payload)
+        if command == "retrain":
+            status, payload = post_backend_admin(api_base, "/api/retrain")
+            return _format_admin_http("Retrain", status, payload)
+        if command == "pipeline":
+            return format_pipeline_message(fetch_backend_snapshot(api_base))
+        if command == "logs":
+            return read_recent_backend_logs(api_base)
     return f"Unknown command `{command}`. Try `{prefix} help`."
 
 
@@ -189,9 +329,13 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
         is_dm = message.guild is None
         if not _message_allowed(str(message.channel.id), str(message.author.id), is_dm):
             return
-        reply = handle_command(message.content, api_base)
+        reply = handle_command(message.content, api_base, author_id=str(message.author.id))
         if reply:
             await message.channel.send(reply)
+        if parse_command(message.content) == "restart" and _admin_authorized(str(message.author.id)):
+            result = spawn_backend_restart()
+            if result.startswith("Could not") or result.startswith("Restart failed"):
+                await message.channel.send(result)
 
     try:
         client.run(token, log_handler=None)

@@ -73,9 +73,17 @@ cd Beyond-the-Stats
 | `!bts ping` | Bot is alive |
 | `!bts status` | `/api/health` + last pipeline refresh |
 | `!bts help` | Command list |
+| `!bts restart` | Reload the backend with `startbts` |
+| `!bts refresh` | `POST /api/refresh` |
+| `!bts retrain` | `POST /api/retrain` |
+| `!bts pipeline` | Last pipeline step results |
+| `!bts logs` | Recent backend / pipeline log lines |
 
-The prefix is `DISCORD_COMMAND_PREFIX` (default `!bts`). Commands are
+The prefix is `DISCORD_COMMAND_PREFIX` (default `!bts`). Public commands are
 accepted in `DISCORD_CHANNEL_ID`, and in a DM from `DISCORD_OPS_USER_ID`.
+Admin commands run only when the author id matches `DISCORD_OPS_USER_ID`.
+Set that id in `.env` (Developer Mode → right-click your name → Copy User ID).
+Refresh and retrain also need `MUTATION_API_TOKEN`.
 
 ## Events
 
