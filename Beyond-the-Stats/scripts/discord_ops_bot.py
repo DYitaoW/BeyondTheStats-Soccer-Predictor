@@ -39,6 +39,7 @@ from shared.discord_bot_process import acquire_discord_bot_singleton  # noqa: E4
 from shared.discord_ops import (  # noqa: E402
     BackendHealthWatch,
     discord_ops_configured,
+    discord_ssl_status,
     ensure_ssl_certs,
     fetch_backend_snapshot,
     fetch_backend_text,
@@ -350,6 +351,7 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
         LOG.error("discord.py is not installed. pip install 'discord.py>=2.3,<3' or pass --poll-only.")
         return 2
     ensure_ssl_certs()
+    LOG.info("[discord] TLS %s", discord_ssl_status())
 
     stop = threading.Event()
     watch_started = {"value": False}
@@ -592,6 +594,8 @@ def main(argv: list[str] | None = None) -> int:
     ca_path = ensure_ssl_certs()
     if ca_path:
         LOG.info("[discord] using CA bundle %s", ca_path)
+    else:
+        LOG.error("[discord] no CA bundle found; Discord HTTPS will fail certificate checks")
     load_ops_env()
     args = parse_args(argv)
     api_base = _api_base(args.api_base)

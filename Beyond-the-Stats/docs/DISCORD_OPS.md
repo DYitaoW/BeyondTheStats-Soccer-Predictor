@@ -52,10 +52,11 @@ BTS_API_BASE=http://127.0.0.1:8000
 ```
 
 8. Install deps if needed (`discord.py` and `certifi` are in `requirements.txt`).
-   On macOS, the bot uses the certifi CA bundle so Discord HTTPS works even
-   when the python.org certificate store is empty. If the bot log shows
-   `CERTIFICATE_VERIFY_FAILED` for `discord.com`, pull the latest code,
-   install `certifi` into `.venv2`, and restart with `python startbts`.
+   On macOS, the bot loads certifi and the system CA store so Discord HTTPS
+   works even when the python.org certificate store is empty. The bot log
+   should include a `[discord] TLS ca=... certs=` line before Gateway login.
+   If `CERTIFICATE_VERIFY_FAILED` remains, confirm that line is present,
+   install certifi into the same virtualenv `startbts` uses, and restart.
 9. Restart with `python startbts` or `python startbts.py` (same program).
    The Discord bot starts **first**, then the backend reloads. A bot token
    starts the full command bot. A webhook-only setup starts `--poll-only`.

@@ -69,6 +69,39 @@ class DiscordOpsConfigTests(unittest.TestCase):
         self.assertGreater(len(connector._SSL_CONTEXT_VERIFIED.get_ca_certs()), 10)
         self.assertEqual(connector._SSL_CONTEXT_VERIFIED.verify_mode, ssl.CERT_REQUIRED)
 
+    def test_ensure_ssl_certs_overrides_missing_ssl_cert_file(self):
+        missing = str(Path(tempfile.gettempdir()) / "bts-missing-ca-bundle.pem")
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": missing}, clear=False):
+            ca_path = discord_ops.ensure_ssl_certs()
+            self.assertTrue(ca_path)
+            self.assertTrue(Path(ca_path).is_file())
+            self.assertEqual(os.environ.get("SSL_CERT_FILE"), ca_path)
+
+    def test_tcp_connector_gets_ca_certs_after_ssl_setup(self):
+        import asyncio
+        import aiohttp
+
+        discord_ops.ensure_ssl_certs()
+
+        async def _check():
+            conn = aiohttp.TCPConnector(limit=0)
+            try:
+                ssl_context = conn._ssl
+                self.assertTrue(hasattr(ssl_context, "get_ca_certs"))
+                self.assertGreater(len(ssl_context.get_ca_certs()), 10)
+                self.assertEqual(ssl_context.verify_mode, ssl.CERT_REQUIRED)
+            finally:
+                await conn.close()
+
+        asyncio.run(_check())
+
+    def test_discord_ssl_status_reports_loaded_certs(self):
+        status = discord_ops.discord_ssl_status()
+        self.assertIn("ca=", status)
+        self.assertRegex(status, r"certs=\d+")
+        certs = int(status.split("certs=")[1].split()[0])
+        self.assertGreater(certs, 10)
+
     def test_http_json_uses_certifi_ssl_context(self):
         captured = {}
 

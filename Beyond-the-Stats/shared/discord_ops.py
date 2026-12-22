@@ -51,7 +51,10 @@ _WORKER: Optional[threading.Thread] = None
 _WORKER_LOCK = threading.Lock()
 _ENV_LOADED = False
 _SSL_READY = False
+_AIOHTTP_PATCHED = False
 _ORIGINAL_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
+_ORIGINAL_MAKE_SSL_CONTEXT = None
+_ORIGINAL_TCP_CONNECTOR_INIT = None
 
 
 def _truthy(raw: str, default: bool = False) -> bool:
@@ -65,34 +68,82 @@ def _project_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def ensure_ssl_certs() -> str:
-    """Point Python SSL at certifi so macOS / launchd can verify Discord HTTPS.
-
-    The python.org macOS builds often have an empty OpenSSL CA store, which
-    makes aiohttp raise CERTIFICATE_VERIFY_FAILED for discord.com. aiohttp
-    calls ``ssl.create_default_context()`` with no CA file, so this also
-    injects the certifi bundle into that default context. The rest of this
-    app already uses certifi for ESPN; the Discord bot process did not
-    import that setup.
-    """
-    global _SSL_READY
+def _existing_ca_files() -> list[str]:
+    """Return readable CA bundles, preferring certifi and then OS stores."""
+    candidates: list[str] = []
     try:
         import certifi
 
-        ca_path = certifi.where()
+        candidates.append(certifi.where())
     except Exception:
+        pass
+    env_ca = (os.environ.get("SSL_CERT_FILE") or "").strip()
+    if env_ca:
+        candidates.append(env_ca)
+    candidates.extend(
+        (
+            "/etc/ssl/cert.pem",
+            "/private/etc/ssl/cert.pem",
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+        )
+    )
+    try:
+        defaults = ssl.get_default_verify_paths()
+        candidates.extend((defaults.cafile or "", defaults.openssl_cafile or ""))
+    except Exception:
+        pass
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        path = (raw or "").strip()
+        if not path or path in seen or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        found.append(path)
+    return found
+
+
+def _combined_ssl_context() -> ssl.SSLContext:
+    files = _existing_ca_files()
+    if not files:
+        return _ORIGINAL_CREATE_DEFAULT_CONTEXT()
+    ctx = _ORIGINAL_CREATE_DEFAULT_CONTEXT(cafile=files[0])
+    for extra in files[1:]:
+        try:
+            ctx.load_verify_locations(cafile=extra)
+        except Exception:
+            continue
+    try:
+        ctx.set_alpn_protocols(("http/1.1",))
+    except Exception:
+        pass
+    return ctx
+
+
+def ensure_ssl_certs() -> str:
+    """Point Python SSL at a real CA bundle so macOS can verify Discord HTTPS.
+
+    The python.org macOS builds often have an empty OpenSSL CA store, which
+    makes aiohttp raise CERTIFICATE_VERIFY_FAILED for discord.com. aiohttp
+    caches that empty context at import time and discord.py opens Gateway
+    sockets with ``TCPConnector(limit=0)``, so this also rewrites those
+    aiohttp entry points. Fallbacks include the macOS ``/etc/ssl/cert.pem``
+    store when certifi is missing from the bot virtualenv.
+    """
+    global _SSL_READY
+    files = _existing_ca_files()
+    if not files:
         return ""
-    if not ca_path or not os.path.exists(ca_path):
-        return ""
-    os.environ.setdefault("SSL_CERT_FILE", ca_path)
+    ca_path = files[0]
+    current = (os.environ.get("SSL_CERT_FILE") or "").strip()
+    if not current or not os.path.isfile(current):
+        os.environ["SSL_CERT_FILE"] = ca_path
     os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_path)
     os.environ.setdefault("CURL_CA_BUNDLE", ca_path)
 
-    def _https_context() -> ssl.SSLContext:
-        return _ORIGINAL_CREATE_DEFAULT_CONTEXT(cafile=ca_path)
-
     try:
-        ssl._create_default_https_context = _https_context
+        ssl._create_default_https_context = _combined_ssl_context
     except Exception:
         pass
     if not _SSL_READY:
@@ -103,49 +154,79 @@ def ensure_ssl_certs() -> str:
             capath: Optional[str] = None,
             cadata: Optional[str] = None,
         ) -> ssl.SSLContext:
-            if cafile is None and capath is None and cadata is None:
-                cafile = ca_path
+            if (
+                purpose == ssl.Purpose.SERVER_AUTH
+                and cafile is None
+                and capath is None
+                and cadata is None
+            ):
+                return _combined_ssl_context()
             return _ORIGINAL_CREATE_DEFAULT_CONTEXT(
                 purpose, cafile=cafile, capath=capath, cadata=cadata
             )
 
         ssl.create_default_context = _create_default_context  # type: ignore[assignment]
         _SSL_READY = True
-    _refresh_aiohttp_ssl_context(ca_path)
+    _install_aiohttp_ssl()
     return ca_path
-
-
-def _certifi_ssl_context(ca_path: str) -> ssl.SSLContext:
-    ctx = _ORIGINAL_CREATE_DEFAULT_CONTEXT(cafile=ca_path)
-    try:
-        ctx.set_alpn_protocols(("http/1.1",))
-    except Exception:
-        pass
-    return ctx
 
 
 def discord_ssl_context() -> ssl.SSLContext:
     """Return an SSL context that can verify Discord on macOS Python builds."""
+    ensure_ssl_certs()
+    return _combined_ssl_context()
+
+
+def discord_ssl_status() -> str:
+    """One-line TLS diagnostic for the bot log and startbts tail."""
     ca_path = ensure_ssl_certs()
-    if ca_path:
-        return _certifi_ssl_context(ca_path)
-    return ssl.create_default_context()
-
-
-def _refresh_aiohttp_ssl_context(ca_path: str) -> None:
-    """Replace aiohttp's import-time verified context with the certifi bundle.
-
-    aiohttp 3.x builds ``_SSL_CONTEXT_VERIFIED`` when ``aiohttp.connector`` is
-    imported. Patching ``ssl.create_default_context`` afterwards does not
-    update that cached context, which is what discord.py uses for Gateway TLS.
-    """
+    ctx = _combined_ssl_context()
+    aiohttp_certs = "unimported"
     connector = sys.modules.get("aiohttp.connector")
-    if connector is None or not ca_path:
+    if connector is not None:
+        verified = getattr(connector, "_SSL_CONTEXT_VERIFIED", None)
+        try:
+            aiohttp_certs = str(len(verified.get_ca_certs())) if verified is not None else "missing"
+        except Exception:
+            aiohttp_certs = "unreadable"
+    return (
+        f"ca={ca_path or 'none'} files={len(_existing_ca_files())} "
+        f"certs={len(ctx.get_ca_certs())} aiohttp_certs={aiohttp_certs}"
+    )
+
+
+def _install_aiohttp_ssl() -> None:
+    """Force aiohttp verified sockets onto the combined CA context."""
+    global _AIOHTTP_PATCHED, _ORIGINAL_MAKE_SSL_CONTEXT, _ORIGINAL_TCP_CONNECTOR_INIT
+    connector = sys.modules.get("aiohttp.connector")
+    if connector is None:
         return
     try:
-        connector._SSL_CONTEXT_VERIFIED = _certifi_ssl_context(ca_path)
+        connector._SSL_CONTEXT_VERIFIED = _combined_ssl_context()
     except Exception:
         pass
+    if _AIOHTTP_PATCHED:
+        return
+    original_make = getattr(connector, "_make_ssl_context", None)
+    original_init = getattr(getattr(connector, "TCPConnector", None), "__init__", None)
+    if original_make is None or original_init is None:
+        return
+    _ORIGINAL_MAKE_SSL_CONTEXT = original_make
+    _ORIGINAL_TCP_CONNECTOR_INIT = original_init
+
+    def _make_ssl_context(verified: bool) -> ssl.SSLContext:
+        if verified:
+            return _combined_ssl_context()
+        return original_make(verified)
+
+    def _tcp_init(self, *args, **kwargs):
+        if kwargs.get("ssl", True) is True and kwargs.get("ssl_context") is None:
+            kwargs["ssl"] = _combined_ssl_context()
+        return original_init(self, *args, **kwargs)
+
+    connector._make_ssl_context = _make_ssl_context
+    connector.TCPConnector.__init__ = _tcp_init  # type: ignore[method-assign]
+    _AIOHTTP_PATCHED = True
 
 
 def load_ops_env() -> None:

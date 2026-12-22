@@ -266,7 +266,9 @@ def _discord_child_env(app_dir: Path) -> dict[str, str]:
 
         ca_path = ensure_ssl_certs()
         if ca_path:
-            env.setdefault("SSL_CERT_FILE", ca_path)
+            current = (env.get("SSL_CERT_FILE") or "").strip()
+            if not current or not os.path.isfile(current):
+                env["SSL_CERT_FILE"] = ca_path
             env.setdefault("REQUESTS_CA_BUNDLE", ca_path)
     except Exception:
         pass
@@ -448,7 +450,7 @@ def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer
     return proc.pid
 
 
-def _emit_log_tail(log_path: Path, emit: Printer, lines: int = 12) -> None:
+def _emit_log_tail(log_path: Path, emit: Printer, lines: int = 30) -> None:
     try:
         content = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except Exception:
