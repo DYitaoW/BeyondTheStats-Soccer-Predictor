@@ -16,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import os
+import plistlib
 import signal
 import sys
 import time
@@ -70,6 +71,53 @@ def find_directories() -> tuple[Path, Path]:
     return current, current
 
 
+def launchd_plist_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / "com.beyondthestats.backend.plist"
+
+
+def _launchd_plist() -> dict:
+    plist_path = launchd_plist_path()
+    if not plist_path.is_file():
+        return {}
+    try:
+        payload = plistlib.loads(plist_path.read_bytes())
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def launchd_working_directory() -> Path | None:
+    """Return the backend directory launchd actually runs, when that install exists."""
+    raw = str(_launchd_plist().get("WorkingDirectory") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    if (path / "main" / "run_backend.py").is_file():
+        return path
+    return None
+
+
+def resolve_app_dir() -> Path:
+    """Prefer the launchd install so `python3 startbts` restarts the backend that is serving."""
+    _, app_dir = find_directories()
+    launchd_dir = launchd_working_directory()
+    if launchd_dir is None:
+        return app_dir
+    if launchd_dir.resolve() != app_dir.resolve():
+        print(f"[+] Using launchd backend directory {launchd_dir}")
+    return launchd_dir
+
+
+def backend_python(app_dir: Path) -> Path:
+    """Python launchd uses for the backend, otherwise the project virtualenv."""
+    args = _launchd_plist().get("ProgramArguments") or []
+    if isinstance(args, list) and args:
+        candidate = Path(str(args[0]))
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return find_python_bin(app_dir)
+
+
 def find_python_bin(app_dir: Path) -> Path:
     """Find the virtualenv Python binary."""
     for venv_name in [".venv2", ".venv", "venv"]:
@@ -101,6 +149,11 @@ def check_health(port: int = 8000, timeout: float = 2.0) -> tuple[bool, str]:
 
 def start_discord_ops_bot(app_dir: Path) -> int | None:
     """Restart the Discord companion at the beginning of a startbts run."""
+    script = app_dir / "scripts" / "discord_ops_bot.py"
+    if script.is_file():
+        text = script.read_text(encoding="utf-8", errors="replace")
+        if "class NflGroup" not in text or "bts.add_command(NflGroup())" not in text:
+            print(f"[!] {script} does not register NFL slash commands.")
     return _start_discord_ops_bot(app_dir, restart=True, printer=print)
 
 
@@ -167,18 +220,19 @@ def restart_launchd_service(app_dir: Path) -> bool:
             else:
                 subprocess.run(["launchctl", "load", "-w", str(plist_path)], capture_output=True)
 
-    # Verify health
+    # Verify health. A launchd reload can take longer than a few seconds
+    # while the backend imports the website and NFL routes.
     print("[+] Waiting for backend to become ready...")
-    time.sleep(1.5)
     healthy = False
     msg = ""
-    for _ in range(5):
+    for _ in range(30):
         healthy, msg = check_health(8000, timeout=1.5)
         if healthy:
             break
         time.sleep(1.0)
 
     if healthy:
+        report_nfl_ready(app_dir)
         queue_nfl_after_soccer(app_dir)
         print("\n========================================================")
         print("  Backend is UP and healthy on port 8000!")
@@ -225,16 +279,20 @@ def print_status(app_dir: Path) -> None:
     service_label = "com.beyondthestats.backend"
 
     # Check launchctl list
-    res = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
-    matching = [line for line in res.stdout.splitlines() if service_label in line]
-    if matching:
-        print(f"[+] Launchd Service : RUNNING ({matching[0].strip()})")
-    else:
-        print("[-] Launchd Service : NOT running in launchctl")
+    try:
+        res = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
+        matching = [line for line in res.stdout.splitlines() if service_label in line]
+        if matching:
+            print(f"[+] Launchd Service : RUNNING ({matching[0].strip()})")
+        else:
+            print("[-] Launchd Service : NOT running in launchctl")
+    except FileNotFoundError:
+        print("[-] Launchd Service : launchctl is not available on this host")
 
     healthy, msg = check_health(8000, timeout=1.5)
     if healthy:
         print(f"[+] API Health (8000): ONLINE -> {msg[:80]}")
+        report_nfl_ready(app_dir)
     else:
         print(f"[-] API Health (8000): OFFLINE ({msg})")
 
@@ -312,6 +370,57 @@ def _queue_nfl_retrain(app_dir: Path) -> None:
         print(f"[!] Could not queue NFL retrain: {exc}")
 
 
+def check_nfl_status(port: int = 8000, timeout: float = 8.0) -> tuple[bool, str]:
+    """Return whether the backend that answered health also serves NFL routes."""
+    url = f"http://127.0.0.1:{port}/api/nfl/status"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "startbts/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            if resp.status != 200:
+                return False, f"HTTP {resp.status}"
+            return True, body
+    except urllib.error.HTTPError as exc:
+        return False, f"HTTP {exc.code}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def check_nfl_runtime(app_dir: Path) -> tuple[bool, str]:
+    """Confirm the backend interpreter can import the NFL package."""
+    py_bin = backend_python(app_dir)
+    try:
+        result = subprocess.run(
+            [str(py_bin), "-c", "import nfl, joblib"],
+            cwd=str(app_dir),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except Exception as exc:
+        return False, f"{py_bin}: {exc}"
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "import failed").strip().splitlines()
+        return False, f"{py_bin}: {detail[-1] if detail else 'import failed'}"
+    return True, str(py_bin)
+
+
+def report_nfl_ready(app_dir: Path) -> bool:
+    """Print whether `python3 startbts` left NFL queries and the NFL runtime available."""
+    runtime_ok, runtime_msg = check_nfl_runtime(app_dir)
+    if runtime_ok:
+        print(f"[+] NFL runtime   : {runtime_msg}")
+    else:
+        print(f"[!] NFL runtime   : {runtime_msg}")
+    status_ok, status_msg = check_nfl_status()
+    if status_ok:
+        print("[+] NFL API       : /api/nfl/status is available")
+        return runtime_ok
+    print(f"[!] NFL API       : /api/nfl/status failed ({status_msg})")
+    print("    The process on port 8000 did not load the NFL routes.")
+    return False
+
+
 def queue_nfl_after_soccer(app_dir: Path) -> None:
     """Ask the backend to run NFL after any soccer pipeline already in progress."""
     token = _env_value(app_dir, "MUTATION_API_TOKEN")
@@ -376,7 +485,7 @@ def trigger_pipeline_refresh(app_dir: Path) -> None:
 
 
 def main() -> int:
-    _, app_dir = find_directories()
+    app_dir = resolve_app_dir()
     args = sys.argv[1:]
     cmd = (args[0] if args else "").strip().lower()
 

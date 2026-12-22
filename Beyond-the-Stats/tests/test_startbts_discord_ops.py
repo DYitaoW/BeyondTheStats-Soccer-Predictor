@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import plistlib
 import sys
 import tempfile
 import unittest
@@ -127,11 +128,40 @@ class StartbtsDiscordModeTests(unittest.TestCase):
             with mock.patch.object(startbts, "start_discord_ops_bot", side_effect=_start):
                 with mock.patch.object(startbts.subprocess, "run", side_effect=_run):
                     with mock.patch.object(startbts, "check_health", return_value=(True, '{"ok": true}')):
-                        with mock.patch.object(startbts.time, "sleep"):
-                            startbts.restart_launchd_service(app)
+                        with mock.patch.object(startbts, "report_nfl_ready", return_value=True) as nfl_ready:
+                            with mock.patch.object(startbts, "queue_nfl_after_soccer") as queue_nfl:
+                                with mock.patch.object(startbts.time, "sleep"):
+                                    startbts.restart_launchd_service(app)
         self.assertGreaterEqual(len(order), 2)
         self.assertEqual(order[0], "bot")
         self.assertIn("launchd", order)
+        nfl_ready.assert_called_once_with(app)
+        queue_nfl.assert_called_once_with(app)
+
+    def test_resolve_app_dir_uses_launchd_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            install = home / "Soccer-Result-Predictor" / "Beyond-the-Stats"
+            (install / "main").mkdir(parents=True)
+            (install / "main" / "run_backend.py").write_text("# backend\n", encoding="utf-8")
+            plist_dir = home / "Library" / "LaunchAgents"
+            plist_dir.mkdir(parents=True)
+            (plist_dir / "com.beyondthestats.backend.plist").write_bytes(
+                plistlib.dumps({"WorkingDirectory": str(install)})
+            )
+            with mock.patch.object(startbts.Path, "home", return_value=home):
+                with mock.patch.object(startbts, "find_directories", return_value=(home, home / "other")):
+                    self.assertEqual(startbts.resolve_app_dir(), install)
+
+    def test_nfl_runtime_check_imports_from_app_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            (app / "nfl").mkdir()
+            (app / "nfl" / "__init__.py").write_text("", encoding="utf-8")
+            py_bin = APP / ".venv2" / "bin" / "python"
+            with mock.patch.object(startbts, "backend_python", return_value=py_bin):
+                ok, detail = startbts.check_nfl_runtime(app)
+            self.assertTrue(ok, detail)
 
 
 class StartbtsDiscordProcessTests(unittest.TestCase):
