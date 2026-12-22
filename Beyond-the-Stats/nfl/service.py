@@ -1,6 +1,7 @@
 """On-demand NFL refresh, training, matchup odds, and season tables."""
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 from typing import Optional
@@ -156,6 +157,169 @@ def features_for_team(games, team_weeks, qb_weeks, injuries, *, team, opponent, 
     profile = row["home_profile"] if side == "home" else row["away_profile"]
     qb = row["home_qb"] if side == "home" else row["away_qb"]
     return {"team": team, "profile": profile, "qb": qb, "next_game": game or None}
+
+
+def real_standings() -> dict:
+    """Live real tables plus team profiles, quarterbacks, and player leaders."""
+    from nfl.season import build_real_tables
+
+    payload = build_real_tables()
+    season = int(payload["season"])
+    payload["teams"] = team_summaries(season)
+    payload["player_leaders"] = player_leaders(season)
+    return payload
+
+
+def projected_tables(*, runs: int | None = None) -> dict:
+    tables = season_tables(runs=runs)
+    return {
+        "ok": True,
+        "season": tables.get("season"),
+        "simulation_runs": tables.get("simulation_runs"),
+        "remaining_games": tables.get("remaining_games"),
+        "projected": tables.get("projected"),
+        "odds": tables.get("odds"),
+        "note": tables.get("note"),
+    }
+
+
+def playoff_board(*, runs: int | None = None) -> dict:
+    tables = season_tables(runs=runs)
+    return {
+        "ok": True,
+        "season": tables.get("season"),
+        "simulation_runs": tables.get("simulation_runs"),
+        "remaining_games": tables.get("remaining_games"),
+        "playoffs": tables.get("playoffs"),
+        "playoff_odds": tables.get("playoff_odds"),
+        "playoff_picture": tables.get("playoff_picture"),
+    }
+
+
+def team_summaries(season: int) -> dict:
+    from nfl import features
+
+    conn = store.connect()
+    try:
+        games = store.load_games(conn)
+        team_weeks = store.load_team_week_index(conn)
+        qb_weeks = store.load_qb_week_index(conn)
+        injuries = store.load_injury_index(conn)
+        leaders = _team_player_leaders(conn, season)
+    finally:
+        conn.close()
+    state = features._new_state()
+    latest = {}
+    for game in games:
+        if int(game.get("season") or 0) != int(season):
+            continue
+        home = game.get("home_team")
+        away = game.get("away_team")
+        if game.get("home_score") is None or game.get("away_score") is None:
+            latest.setdefault(home, game)
+            latest.setdefault(away, game)
+            continue
+        features._record_game(state, game, team_weeks, qb_weeks)
+        latest[home] = game
+        latest[away] = game
+    summaries = {}
+    for team in TEAMS_ORDER():
+        game = dict(latest.get(team) or {"season": season, "week": 0, "home_team": team, "away_team": team})
+        side = "home" if game.get("home_team") == team else "away"
+        summaries[team] = {
+            "profile": features._team_profile(team, {"season": season}, state),
+            "qb": features._qb_snapshot(game, state, injuries, side=side),
+            "players": leaders.get(team) or {"passer": None, "rusher": None, "receiver": None},
+        }
+    return summaries
+
+
+def TEAMS_ORDER():
+    from nfl.teams import TEAMS
+
+    return list(TEAMS)
+
+
+def player_leaders(season: int, *, limit: int = 10) -> dict:
+    conn = store.connect()
+    try:
+        totals = _player_totals(conn, season)
+    finally:
+        conn.close()
+    return {
+        "passing_yards": _top_players(totals, "passing_yards", limit),
+        "rushing_yards": _top_players(totals, "rushing_yards", limit),
+        "receiving_yards": _top_players(totals, "receiving_yards", limit),
+    }
+
+
+def _team_player_leaders(conn, season: int) -> dict:
+    totals = _player_totals(conn, season)
+    by_team: dict[str, list[dict]] = {}
+    for row in totals:
+        by_team.setdefault(row["team"], []).append(row)
+    leaders = {}
+    for team, rows in by_team.items():
+        leaders[team] = {
+            "passer": _best_player(rows, "passing_yards"),
+            "rusher": _best_player(rows, "rushing_yards"),
+            "receiver": _best_player(rows, "receiving_yards"),
+        }
+    return leaders
+
+
+def _player_totals(conn, season: int) -> list[dict]:
+    totals: dict[tuple[str, str], dict] = {}
+    rows = conn.execute(
+        """
+        SELECT player_id, player_name, team, position, payload_json
+        FROM nfl_player_week
+        WHERE season = ? AND season_type = 'REG'
+        """,
+        (int(season),),
+    )
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except json.JSONDecodeError:
+            payload = {}
+        key = (str(row["player_id"]), str(row["team"] or ""))
+        current = totals.setdefault(
+            key,
+            {
+                "player_id": row["player_id"],
+                "name": row["player_name"],
+                "team": row["team"],
+                "position": row["position"],
+                "passing_yards": 0,
+                "passing_tds": 0,
+                "rushing_yards": 0,
+                "rushing_tds": 0,
+                "receiving_yards": 0,
+                "receiving_tds": 0,
+                "receptions": 0,
+            },
+        )
+        for field in ("passing_yards", "passing_tds", "rushing_yards", "rushing_tds", "receiving_yards", "receiving_tds", "receptions"):
+            current[field] += _stat_number(payload.get(field))
+    return list(totals.values())
+
+
+def _top_players(rows: list[dict], field: str, limit: int) -> list[dict]:
+    ranked = sorted(rows, key=lambda row: (-row[field], row["name"] or "", row["player_id"]))
+    return [row for row in ranked if row[field] > 0][:limit]
+
+
+def _best_player(rows: list[dict], field: str) -> dict | None:
+    ranked = _top_players(rows, field, 1)
+    return ranked[0] if ranked else None
+
+
+def _stat_number(value) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def season_tables(*, runs: int | None = 1500, force: bool = False) -> dict:

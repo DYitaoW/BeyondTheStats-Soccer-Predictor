@@ -23,7 +23,24 @@ _STAGE_KEYS = (
 )
 
 
-def build_tables(*, runs: int = 1500, seed: int = 2026) -> dict:
+def build_real_tables() -> dict:
+    """Live standings from completed regular-season games. Does not need the model."""
+    season, games, touchdowns = _season_games()
+    completed = [game for game in games if _played(game)]
+    book = StandingsBook(completed, touchdowns)
+    real = _grouped_tables(book, {team: {} for team in TEAMS}, rng=None)
+    return {
+        "ok": True,
+        "season": season,
+        "remaining_games": sum(1 for game in games if not _played(game)),
+        "tiebreakers": "NFL division and conference procedures",
+        "real": real,
+        "overall": real["overall"],
+        "conferences": real["conferences"],
+    }
+
+
+def _season_games() -> tuple[int, list[dict], dict]:
     season = ingest.current_nfl_season()
     conn = store.connect()
     try:
@@ -43,6 +60,11 @@ def build_tables(*, runs: int = 1500, seed: int = 2026) -> dict:
         touchdowns = _load_game_touchdowns(conn, season)
     finally:
         conn.close()
+    return season, games, touchdowns
+
+
+def build_tables(*, runs: int = 1500, seed: int = 2026) -> dict:
+    season, games, touchdowns = _season_games()
 
     completed = [game for game in games if _played(game)]
     remaining = [game for game in games if not _played(game)]

@@ -149,6 +149,9 @@ class NflApiTests(unittest.TestCase):
             self.assertTrue(payload["ok"])
             self.assertIn("GET /api/nfl/status", payload["endpoints"])
             self.assertIn("GET /api/nfl/matchup?team_a=BUF&team_b=MIA", payload["endpoints"])
+            self.assertIn("GET /api/nfl/standings", payload["endpoints"])
+            self.assertIn("GET /api/nfl/tables/projected", payload["endpoints"])
+            self.assertIn("GET /api/nfl/playoffs", payload["endpoints"])
             self.assertTrue(payload.get("model_ready"))
 
     def test_matchup_uses_scheduled_home_team(self):
@@ -188,6 +191,35 @@ class NflApiTests(unittest.TestCase):
         self.assertIn("conference_game_pct", bills)
         self.assertEqual(set(bills["division_position_odds"]), {"1", "2", "3", "4"})
         self.assertAlmostEqual(sum(bills["division_position_odds"].values()), 1.0, places=3)
+
+    def test_split_table_endpoints(self):
+        standings = self.client.get("/api/nfl/standings", params={"conference": "AFC", "division": "East"})
+        self.assertEqual(standings.status_code, 200, standings.text)
+        real = standings.json()
+        self.assertEqual({row["team"] for row in real["real"]["conferences"]["AFC"]["divisions"]["East"]}, {"BUF", "MIA", "NE", "NYJ"})
+        self.assertIn("BUF", real["teams"])
+        self.assertIn("profile", real["teams"]["BUF"])
+        self.assertIn("qb", real["teams"]["BUF"])
+        self.assertIn("players", real["teams"]["BUF"])
+        self.assertIn("passing_yards", real["player_leaders"])
+        alias = self.client.get("/api/nfl/tables/real")
+        self.assertEqual(alias.status_code, 200, alias.text)
+        self.assertEqual(len(alias.json()["real"]["overall"]), 32)
+
+        projected = self.client.get("/api/nfl/tables/projected", params={"runs": "100", "conference": "AFC"})
+        self.assertEqual(projected.status_code, 200, projected.text)
+        projected_payload = projected.json()
+        self.assertIn("projected", projected_payload)
+        self.assertNotIn("real", projected_payload)
+        self.assertTrue(projected_payload["projected"]["conferences"]["AFC"]["table"])
+
+        playoffs = self.client.get("/api/nfl/playoffs", params={"runs": "100", "conference": "NFC"})
+        self.assertEqual(playoffs.status_code, 200, playoffs.text)
+        playoff_payload = playoffs.json()
+        self.assertIn("playoffs", playoff_payload)
+        self.assertNotIn("projected", playoff_payload)
+        self.assertTrue(playoff_payload["playoffs"]["stage_odds"])
+        self.assertTrue(all(row["conference"] == "NFC" for row in playoff_payload["playoffs"]["stage_odds"]))
 
     def test_train_requires_admin_token(self):
         denied = self.client.post("/api/nfl/train")
