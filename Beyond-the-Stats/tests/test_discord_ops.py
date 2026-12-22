@@ -211,6 +211,13 @@ class DiscordBotCommandTests(unittest.TestCase):
             )
             self.assertEqual(discord_ops_bot.parse_command("!bts ping"), "ping")
 
+    def test_message_content_intent_defaults_off(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DISCORD_MESSAGE_CONTENT_INTENT", None)
+            self.assertFalse(discord_ops_bot._want_message_content_intent())
+        with mock.patch.dict(os.environ, {"DISCORD_MESSAGE_CONTENT_INTENT": "1"}, clear=False):
+            self.assertTrue(discord_ops_bot._want_message_content_intent())
+
     def test_slash_command_group_registers(self):
         import discord
         from discord import app_commands

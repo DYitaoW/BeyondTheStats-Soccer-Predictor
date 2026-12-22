@@ -35,8 +35,9 @@ so it can poll `/api/health`.
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) → **New Application**.
 2. **Bot** → **Reset Token** → copy the token.
-3. Optional: enable **Message Content Intent** if you want `!bts ping` typed in a channel.
-   Slash commands (`/bts ping`) do not need that privileged intent.
+3. Leave **Message Content Intent** off unless you specifically want `!bts ping`
+   typed in a channel. The bot stays online with slash commands (`/bts ping`)
+   and does not request that privileged intent by default.
 4. **OAuth2** → **URL Generator**: scopes `bot` and `applications.commands`; permissions **Send Messages**, **Embed Links**, **Read Message History**.
 5. Invite the bot to your server. If `/bts` does not appear, re-invite with those scopes.
 6. Enable Discord Developer Mode, right-click the channel → **Copy Channel ID**.
@@ -57,7 +58,8 @@ BTS_API_BASE=http://127.0.0.1:8000
    Launchd / reboot also starts the bot at the beginning of backend boot.
 
 `python startbts stop` stops the backend and the bot. `python startbts status`
-shows whether the bot process is running. Logs go to
+shows whether the bot process is running. Only one bot process is kept, so a
+second copy cannot kick the first one offline. Logs go to
 `Output/Logs/discord_ops_bot.log`. Type `/bts ping` in
 `DISCORD_CHANNEL_ID`. Prefix commands such as `!bts ping` work when
 Message Content Intent is enabled, or when you mention the bot.
