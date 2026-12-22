@@ -93,12 +93,15 @@ cd Beyond-the-Stats
 | `/bts retrain` or `!bts retrain` | `POST /api/retrain` |
 | `/bts pipeline` or `!bts pipeline` | Last pipeline step results |
 | `/bts logs` or `!bts logs` | Recent pipeline log lines, plus the latest fixture-watcher error excerpt when a watcher log exists |
-| `/nfl status` or `!bts nfl status` | NFL store counts and model holdout accuracy |
-| `/nfl matchup` or `!bts nfl matchup BUF MIA` | Head-to-head win odds, quarterbacks, and offense/defense ranks |
-| `/nfl team` or `!bts nfl team BUF` | Team offense, defense, season rank, and quarterback |
-| `/nfl tables` or `!bts nfl tables AFC East` | Division and conference records with playoff odds |
-| `/nfl playoffs` or `!bts nfl playoffs` | Playoff, conference, and Super Bowl odds |
-| `/nfl train` or `!bts nfl train` | Refresh changed NFL files and retrain. Ops user only. |
+| `/bts nfl status` or `/nfl status` or `!bts nfl status` | NFL store counts and model holdout accuracy |
+| `/bts nfl matchup` or `/nfl matchup` or `!bts nfl matchup BUF MIA` | Head-to-head win odds, quarterbacks, and offense/defense ranks |
+| `/bts nfl team` or `/nfl team` or `!bts nfl team BUF` | Team offense, defense, season rank, and quarterback |
+| `/bts nfl tables` or `/nfl tables` or `!bts nfl tables AFC East` | Division and conference records with playoff odds |
+| `/bts nfl playoffs` or `/nfl playoffs` or `!bts nfl playoffs` | Playoff, conference, and Super Bowl odds |
+| `/bts nfl refresh` or `/nfl refresh` | Refresh NFL data after soccer is idle. Ops user only. |
+| `/bts nfl retrain` or `/nfl retrain` or `/nfl train` | Force an NFL retrain. Ops user only. |
+
+After a pull, run `python startbts` so the bot restarts and syncs the new slash commands. A backend restart alone used to leave an already-running bot on the old command list.
 
 The prefix is `DISCORD_COMMAND_PREFIX` (default `!bts`). Public commands are
 accepted in `DISCORD_CHANNEL_ID`, and in a DM from `DISCORD_OPS_USER_ID`.
