@@ -155,10 +155,11 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
             fake.poll.return_value = None
             with mock.patch.object(discord_bot_process, "discord_ops_bot_mode", return_value="bot"):
                 with mock.patch.object(discord_bot_process, "find_python_bin", return_value=Path("/usr/bin/python3")):
-                    with mock.patch.object(discord_bot_process, "stop_discord_ops_bot"):
-                        with mock.patch.object(discord_bot_process.subprocess, "Popen", return_value=fake) as popen:
-                            with mock.patch.object(discord_bot_process.time, "sleep"):
-                                pid = startbts.start_discord_ops_bot(app)
+                    with mock.patch.object(discord_bot_process, "_python_can_import", return_value=True):
+                        with mock.patch.object(discord_bot_process, "_wait_for_bot_ready", return_value=True):
+                            with mock.patch.object(discord_bot_process, "stop_discord_ops_bot"):
+                                with mock.patch.object(discord_bot_process.subprocess, "Popen", return_value=fake) as popen:
+                                    pid = startbts.start_discord_ops_bot(app)
             self.assertEqual(pid, 4242)
             self.assertEqual((app / "Output" / "Logs" / "discord_ops_bot.pid").read_text(encoding="utf-8"), "4242")
             cmd = popen.call_args[0][0]
@@ -175,9 +176,9 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
             fake.poll.return_value = None
             with mock.patch.object(discord_bot_process, "discord_ops_bot_mode", return_value="poll"):
                 with mock.patch.object(discord_bot_process, "find_python_bin", return_value=Path("/usr/bin/python3")):
-                    with mock.patch.object(discord_bot_process, "stop_discord_ops_bot"):
-                        with mock.patch.object(discord_bot_process.subprocess, "Popen", return_value=fake) as popen:
-                            with mock.patch.object(discord_bot_process.time, "sleep"):
+                    with mock.patch.object(discord_bot_process, "_wait_for_bot_ready", return_value=True):
+                        with mock.patch.object(discord_bot_process, "stop_discord_ops_bot"):
+                            with mock.patch.object(discord_bot_process.subprocess, "Popen", return_value=fake) as popen:
                                 startbts.start_discord_ops_bot(app)
             self.assertIn("--poll-only", popen.call_args[0][0])
 

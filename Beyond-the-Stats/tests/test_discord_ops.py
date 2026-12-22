@@ -193,10 +193,39 @@ class DiscordBotCommandTests(unittest.TestCase):
             self.assertIsNone(discord_ops_bot.handle_command("hello", "http://127.0.0.1:8000"))
             help_text = discord_ops_bot.handle_command("!bts help", "http://127.0.0.1:8000")
             self.assertIn("!bts status", help_text or "")
+            self.assertIn("/bts ping", help_text or "")
             unknown = discord_ops_bot.handle_command("!bts nope", "http://127.0.0.1:8000")
             self.assertIn("Unknown command", unknown or "")
-            self.assertIn("!bts restart", help_text or "")
+            self.assertIn("/bts restart", help_text or "")
             self.assertIn("!bts lastrefresh", help_text or "")
+
+    def test_mention_and_bare_commands_normalize_to_prefix(self):
+        with mock.patch.dict(os.environ, {"DISCORD_COMMAND_PREFIX": "!bts"}, clear=False):
+            self.assertEqual(
+                discord_ops_bot.normalize_incoming_command("<@123> ping", "123"),
+                "!bts ping",
+            )
+            self.assertEqual(
+                discord_ops_bot.normalize_incoming_command("<@!123> !bts lastrefresh", "123"),
+                "!bts lastrefresh",
+            )
+            self.assertEqual(discord_ops_bot.parse_command("!bts ping"), "ping")
+
+    def test_slash_command_group_registers(self):
+        import discord
+        from discord import app_commands
+
+        client = discord.Client(intents=discord.Intents.default())
+        tree = app_commands.CommandTree(client)
+        discord_ops_bot._register_slash_commands(tree, "http://127.0.0.1:8000")
+        names = sorted(command.name for command in tree.get_commands())
+        self.assertEqual(names, ["bts"])
+        group = tree.get_commands()[0]
+        child_names = sorted(child.name for child in group.commands)
+        self.assertEqual(
+            child_names,
+            ["help", "lastrefresh", "logs", "ping", "pipeline", "refresh", "restart", "retrain", "status"],
+        )
 
     def test_lastrefresh_is_public_and_formats_eastern_time(self):
         snapshot = {
