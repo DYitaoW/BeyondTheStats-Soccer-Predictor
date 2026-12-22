@@ -99,6 +99,8 @@ accepted in `DISCORD_CHANNEL_ID`, and in a DM from `DISCORD_OPS_USER_ID`.
 Admin commands run only when the author id matches `DISCORD_OPS_USER_ID`.
 Set that id in `.env` (Developer Mode → right-click your name → Copy User ID).
 Refresh and retrain also need `MUTATION_API_TOKEN`.
+The full command list, HTTP queries, and captured responses are in
+`docs/DISCORD_OPS_QUERIES.txt`.
 
 ## Events
 
