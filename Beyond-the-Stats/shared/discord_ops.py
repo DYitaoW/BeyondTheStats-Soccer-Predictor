@@ -4,10 +4,12 @@ Posts compact embeds when the backend starts or stops, when a daily /
 manual pipeline refresh starts or finishes, and when the companion bot
 notices the API is unreachable.
 
-Delivery (first match wins for each configured destination):
+Delivery (each configured server destination):
 - Incoming webhook: ``DISCORD_WEBHOOK_URL``
-- Bot REST: ``DISCORD_BOT_TOKEN`` plus ``DISCORD_CHANNEL_ID`` and/or
-  ``DISCORD_OPS_USER_ID`` (DM)
+- Bot REST: ``DISCORD_BOT_TOKEN`` plus ``DISCORD_CHANNEL_ID``
+
+Automatic posts go to the server. ``DISCORD_OPS_USER_ID`` authorizes
+commands and DM replies. A DM is sent when that user asks in a DM.
 
 Notifications are a no-op when nothing is configured, when
 ``DISCORD_OPS_ENABLED=0``, or under the unittest runner unless
@@ -298,18 +300,19 @@ def discord_ops_configured() -> bool:
 
 
 def _destinations() -> list[tuple[str, str]]:
-    """Return ``(kind, target)`` pairs: webhook URL, channel id, or user id."""
+    """Return ``(kind, target)`` pairs for automatic posts: webhook URL or channel id.
+
+    ``DISCORD_OPS_USER_ID`` stays out of this list so lifecycle events post to
+    the server. The command bot still replies in a DM when that user asks there.
+    """
     dests: list[tuple[str, str]] = []
     webhook = (os.environ.get("DISCORD_WEBHOOK_URL") or "").strip()
     token = (os.environ.get("DISCORD_BOT_TOKEN") or "").strip()
     channel_id = (os.environ.get("DISCORD_CHANNEL_ID") or "").strip()
-    user_id = (os.environ.get("DISCORD_OPS_USER_ID") or "").strip()
     if webhook:
         dests.append(("webhook", webhook))
     if token and channel_id:
         dests.append(("channel", channel_id))
-    if token and user_id:
-        dests.append(("dm", user_id))
     return dests
 
 
@@ -514,20 +517,6 @@ def _bot_headers() -> dict[str, str]:
     return {"Authorization": f"Bot {token}"}
 
 
-def _open_dm_channel(user_id: str) -> Optional[str]:
-    status, data = _http_json(
-        "POST",
-        f"{DISCORD_API}/users/@me/channels",
-        payload={"recipient_id": str(user_id)},
-        headers=_bot_headers(),
-    )
-    if status >= 300 or not isinstance(data, dict):
-        LOG.warning("[discord] could not open DM channel status=%s", status)
-        return None
-    channel_id = str(data.get("id") or "").strip()
-    return channel_id or None
-
-
 def _deliver(payload: dict[str, Any]) -> bool:
     load_ops_env()
     ok_any = False
@@ -542,16 +531,6 @@ def _deliver(payload: dict[str, Any]) -> bool:
                     f"{DISCORD_API}/channels/{target}/messages",
                     payload=payload,
                     headers=_bot_headers() if token else None,
-                )
-            elif kind == "dm":
-                channel_id = _open_dm_channel(target)
-                if not channel_id:
-                    continue
-                status, _ = _http_json(
-                    "POST",
-                    f"{DISCORD_API}/channels/{channel_id}/messages",
-                    payload=payload,
-                    headers=_bot_headers(),
                 )
             else:
                 continue
