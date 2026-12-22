@@ -251,6 +251,8 @@ When searching for a match by any ID or identifier string `mid`:
 
 ## 5. Data Schemas & API Contracts
 
+Frontend agents should design screens from [`Beyond-the-Stats/docs/FRONTEND_API_AGENT.md`](Beyond-the-Stats/docs/FRONTEND_API_AGENT.md). That file maps each consumer screen to its API query, query parameters, and payload keys.
+
 ### A. Comprehensive Match Prediction Schema (79+ Fields)
 Every single match payload returned by `/api/upcoming/global`, `/api/match/<match_id>`, and `/api/team/<team>/next-game` must guarantee full statistical parity:
 
@@ -516,3 +518,4 @@ Before concluding your task, complete this checklist:
 | **2026-12-22** | Discord Bot aiohttp TLS Context | The Mac Mini still failed Discord TLS after the certifi env change. aiohttp caches an empty verified context and discord.py connects with `TCPConnector(limit=0)`, so the bot now installs a combined certifi + OS CA context onto those aiohttp entry points, overrides a missing `SSL_CERT_FILE`, and logs the loaded CA count before Gateway login. | Updated `tests/test_discord_ops.py`. |
 | **2026-12-22** | Discord Bot Startup Log Tail | After the bot started answering commands, `startbts` still printed an earlier `CERTIFICATE_VERIFY_FAILED` traceback. The companion log is append-only, Python block-buffers stdout to that file, and the failure tail read the whole log. Startup now records the log offset before spawn, runs the bot unbuffered, waits only for this run's `logged in as` line, and prints only this run's log lines. | Updated `tests/test_startbts_discord_ops.py`. |
 | **2026-12-22** | Watcher Refresh Failure Detail And MLS API Fallback | 1. Fixture-watcher Discord alerts previously labeled a failed upcoming step as `--window-days rc=1` and omitted the script, log path, and traceback. Alerts now name the region and script, include the watcher log, and attach the last error excerpt. `/bts logs` also returns that watcher excerpt.<br>2. MLS upcoming treated football-data.org HTTP 400/429 as fatal. Invalid tokens return 400, and a season-long `dateFrom`/`dateTo` window can also 400. MLS now falls back to ESPN/CSV/SQLite, uses the shared rate-limited client, and requests the current-season match list instead of an overlong date range. Europe upcoming uses the same date-range guard and keeps TIMED fixtures. The watcher now passes the pipeline API token and UTF-8 child env. | Added `tests/test_watcher_refresh.py`. |
+| **2026-12-22** | Frontend API Agent Spec | Added `docs/FRONTEND_API_AGENT.md` so other agents can design a frontend from the live API queries, parameters, and payload keys. | Captured startup, today, live, upcoming, match, team, league, and catalog payloads from a local backend. |
