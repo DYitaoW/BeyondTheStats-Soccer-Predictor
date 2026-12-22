@@ -1,20 +1,22 @@
 # Database cleanup audit
 
-Saved 2026-12-22. This is a findings list for the SQLite store and the code around it. Nothing in this audit has been deleted yet.
+Saved 2026-12-22. Findings for the SQLite store and the code around it. The safe cleanup listed below was applied the same day.
 
 The live database is `Output/Status/bts_store.db`, managed by `shared/sqlite_store.py`. APIs prefer SQLite. JSON files are still written as backups.
 
-## Safe cleanup candidates
+## Applied cleanup
 
-These have no production caller. Tests are the only references.
+These had no production caller. Tests were the only references.
 
-| Item | Why it looks unused | Risk if removed |
-|---|---|---|
-| `sqlite_store.sync_upcoming_predictions_from_csvs` | Pipeline sync goes through `predictions.sync_api_shaped_predictions_to_sqlite`, not this helper. Only `tests/test_sqlite_store.py` calls it. | Low, after updating that test. |
-| `sqlite_store.replace_live_score_history_snapshot` | Live poller writes through `upsert_live_score_history`. Only `tests/test_sqlite_store.py` calls the snapshot helper. The name is also misleading: it upserts and never replaces. | Low, after updating that test. |
-| `sqlite_store.migrate_squad_values_from_json` | Never called. Squad JSON migration already happens inside `migrate_json_archives`. | Low. |
-| `Website/features/congestion.py` | `build_team_schedule_index` and `calculate_team_rest_and_congestion` are exported and never called. No test imports them. | Low. Keep `features/recency.py`; `compute_weighted_team_form` is used by `/api` team form. |
-| Duplicate index `idx_live_hist_away` | `_ensure_schema` creates the same away-team index twice, at lines 291 and 305. | None. Drop the second `CREATE INDEX`. |
+| Item | What changed |
+|---|---|
+| `sqlite_store.sync_upcoming_predictions_from_csvs` | Removed. Production upcoming sync is `predictions.sync_api_shaped_predictions_to_sqlite`, which calls `upsert_upcoming_games`. The helpers used only by that CSV loader (`_default_upcoming_sources`, `_frame_rows_to_dicts`, `_sanitize_csv_value`) were removed with it. |
+| `sqlite_store.replace_live_score_history_snapshot` | Removed. The live poller writes through `upsert_live_score_history`. The old name was misleading: it upserted and never replaced. |
+| `sqlite_store.migrate_squad_values_from_json` | Removed. Squad JSON migration already happens inside `migrate_json_archives`. |
+| `Website/features/congestion.py` | Removed, along with its exports. `features/recency.py` stays; `compute_weighted_team_form` is used by `/api` team form. |
+| Duplicate index `idx_live_hist_away` | `_ensure_schema` now creates the away-team index once. Existing databases keep the index they already have. |
+
+`tests/test_sqlite_store.py` now exercises `upsert_live_score_history` and `upsert_upcoming_games`, and checks that the removed helpers stay absent and that `idx_live_hist_away` is created once.
 
 ## Still used, but easy to mistake for dead code
 
@@ -52,14 +54,7 @@ The module docstring lists only the first three tables. The other tables exist a
 
 Before NFL or another sport writes here, decide whether new rows share these tables or get sport-specific tables. The current key is competition plus home/away plus a JSON payload. That can hold an NFL game, but soccer-only readers assume draws, goal markets, and soccer competition names. A cleanup pass should not widen the schema until that choice is made.
 
-## Recommended order
+## Remaining order
 
-1. Remove the duplicate `idx_live_hist_away` create.
-2. Delete or stop exporting the unused congestion helpers.
-3. Remove the three test-only store functions, and point their tests at the functions production actually calls.
-4. Leave JSON dual-write and `cleanup_canonical_team_names` in place until the JSON readers are retired on purpose.
-5. Only then design the multi-sport schema.
-
-## Not changed in this audit
-
-No database rows, schema, or Python files were modified. The findings above are the cleanup list.
+1. Leave JSON dual-write and `cleanup_canonical_team_names` in place until the JSON readers are retired on purpose.
+2. Only then design the multi-sport schema.

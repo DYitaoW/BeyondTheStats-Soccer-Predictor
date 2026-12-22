@@ -148,8 +148,9 @@ class SqliteStoreTests(unittest.TestCase):
                 },
             ]
         )
-        # Partial JSON snapshot (pruned) must not delete SQLite rows.
-        self.store.replace_live_score_history_snapshot(
+        # A later partial upsert (the JSON file may already be pruned) must not
+        # delete older SQLite rows. Production writes through this function.
+        self.store.upsert_live_score_history(
             [
                 {
                     "match_id": "new-match",
@@ -164,11 +165,37 @@ class SqliteStoreTests(unittest.TestCase):
         self.assertIn("old-match", ids)
         self.assertIn("new-match", ids)
 
-    def test_sync_upcoming_csvs_and_settled_to_past(self):
-        import pandas as pd
+    def test_live_history_away_index_created_once(self):
+        self.store.ensure_store(self.db)
+        import sqlite3
 
-        csv_path = Path(self.tmp.name) / "upcoming.csv"
-        pd.DataFrame(
+        conn = sqlite3.connect(self.db)
+        try:
+            names = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+                    ("idx_live_hist_away",),
+                )
+            ]
+        finally:
+            conn.close()
+        self.assertEqual(names, ["idx_live_hist_away"])
+        source = Path(self.store.__file__).read_text(encoding="utf-8")
+        self.assertEqual(source.count("idx_live_hist_away"), 1)
+
+    def test_removed_store_helpers_stay_gone(self):
+        for name in (
+            "sync_upcoming_predictions_from_csvs",
+            "replace_live_score_history_snapshot",
+            "migrate_squad_values_from_json",
+        ):
+            self.assertFalse(hasattr(self.store, name), name)
+
+    def test_upsert_upcoming_and_settled_to_past(self):
+        # Production upcoming sync calls upsert_upcoming_games after shaping
+        # CSV rows. Settled rows must also land in past_games.
+        result = self.store.upsert_upcoming_games(
             [
                 {
                     "prediction_key": "up-1",
@@ -190,11 +217,8 @@ class SqliteStoreTests(unittest.TestCase):
                     "actual_home_goals": 1,
                     "actual_away_goals": 1,
                 },
-            ]
-        ).to_csv(csv_path, index=False)
-
-        result = self.store.sync_upcoming_predictions_from_csvs(
-            sources=[("global", csv_path)],
+            ],
+            source="global",
             db_path=self.db,
         )
         self.assertEqual(result["upserted"], 2)
