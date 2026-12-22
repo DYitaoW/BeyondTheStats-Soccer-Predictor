@@ -143,7 +143,10 @@ Table rows keep `team` + `team_id`. Look up full/short/abbr/logo in `teams`.
 | NFL home | `GET /api/nfl/standings` | team, projected, playoffs |
 | NFL team page | `GET /api/nfl/team/<team>` | matchup |
 | NFL projected | `GET /api/nfl/tables/projected` | playoffs |
-| NFL playoffs | `GET /api/nfl/playoffs` | matchup |
+| NFL playoffs | `GET /api/nfl/playoffs` | bracket |
+| NFL bracket | `GET /api/nfl/playoffs/bracket` | matchup |
+| NFL games | `GET /api/nfl/games?week=16` or `?date=YYYY-MM-DD` | game detail |
+| NFL players | `GET /api/nfl/players?team=BUF` | player projections |
 | Team picker | `GET /api/teams/catalog` | team page |
 | Results | `GET /api/past-games?date=today&compact=1` | match detail |
 | H2H | `GET /api/h2h?team1=&team2=` | none |
@@ -843,11 +846,16 @@ the real tables. Each projected row includes:
 
 ```text
 team, name, conference, division, expected_wins, expected_losses,
-expected_ties, expected_pf, expected_pa, division_pct, playoff_pct,
+expected_ties, projected_wins, projected_losses, projected_ties,
+projected_record, expected_pf, expected_pa, division_pct, playoff_pct,
 bye_pct, wild_card_pct, divisional_pct, conference_game_pct,
 conference_pct, super_bowl_pct, division_position_odds, playoff_seed_odds,
 division_rank, conference_rank, overall_rank
 ```
+
+`projected_wins` and `projected_losses` are the simulated season record.
+`bye_pct` is the chance of the first-round playoff bye. The projected
+response also includes `bye_odds`, sorted by that chance.
 
 `division_position_odds` keys are `"1"` through `"4"`.
 `playoff_seed_odds` keys are `"1"` through `"7"`.
@@ -890,8 +898,58 @@ super_bowl_pct, division_position_odds, playoff_seed_odds
 `conference_pct` is the chance to reach the Super Bowl.
 `super_bowl_pct` is the chance to win it.
 `conference_game_pct` is the chance to reach the conference championship.
+`bye_pct` is the chance to earn the first-round bye. The playoff response
+includes `bye_odds` and `bracket`.
 
 Playoff format: 7 seeds per conference, seed 1 bye, wild card 2v7, 3v6, 4v5.
+
+### `GET /api/nfl/playoffs/bracket`
+
+Most likely bracket from the season simulations.
+
+```text
+ok, season, simulation_runs, bye_odds, bracket, winners
+```
+
+`bracket.conferences.AFC` and `NFC` list wild-card, bye, divisional, and
+conference games. Each game has `projected_winner` and
+`projected_winner_pct`. `bracket.super_bowl` is the championship game.
+
+### `GET /api/nfl/games`
+### `GET /api/nfl/games?week=16`
+### `GET /api/nfl/games?date=2026-12-25`
+### `GET /api/nfl/games?team=BUF`
+
+| Query | Meaning |
+|---|---|
+| `week` | NFL week number, or `all` for the season. Default is the next week with an unplayed game. |
+| `date` or `gameday` | One calendar date, `YYYY-MM-DD`. |
+| `team` | Abbreviation, nickname, or full name. |
+
+```text
+ok, season, week, date, team, games, count
+```
+
+Each game has `game_id`, `week`, `gameday`, `gametime`, teams, scores,
+and `status` (`scheduled` or `final`). A scheduled game includes
+`projection.projected_winner`, `home_win_pct`, and `away_win_pct`.
+
+### `GET /api/nfl/games/<game_id>`
+
+One game. A scheduled game adds `players.home` and `players.away` with
+the passer, rusher, and top receivers, each with `projected_game` stats:
+`passing_yards`, `passing_tds`, `rushing_yards`, `rushing_tds`,
+`receiving_yards`, `receiving_tds`, `receptions`. A final game includes
+the actual player lines.
+
+### `GET /api/nfl/players`
+### `GET /api/nfl/players/projections`
+
+Query `team`, `position`, and `limit` (default 50).
+
+`/api/nfl/players` returns current-season totals.
+`/api/nfl/players/projections` returns `current`, `per_game`,
+`remaining_games`, and `projected` for the same stats.
 
 ### `GET /api/nfl/tables`
 
@@ -916,8 +974,11 @@ NFL team page. The same payload is returned by `/api/team/BUF`,
 ```text
 ok, sport, season, team, name, conference, division, standing,
 division_table, profile, qb, players, recent_games, upcoming_games,
-next_game, odds
+next_game, odds, projected
 ```
+
+`projected` has `projected_wins`, `projected_losses`, `projected_record`,
+and `bye_pct`.
 
 `sport` is `nfl`. `standing` uses the overall real-table row.
 `division_table` is that club's division. `profile`, `qb`, `players`, and
@@ -1134,7 +1195,13 @@ GET  /api/nfl/standings
 GET  /api/nfl/tables/real
 GET  /api/nfl/tables/projected
 GET  /api/nfl/playoffs
+GET  /api/nfl/playoffs/bracket
 GET  /api/nfl/tables
+GET  /api/nfl/games
+GET  /api/nfl/games?week=&date=&team=
+GET  /api/nfl/games/<game_id>
+GET  /api/nfl/players
+GET  /api/nfl/players/projections
 GET  /api/nfl/team?team=
 GET  /api/nfl/team/<team>
 GET  /api/nfl/matchup?team_a=&team_b=
@@ -1204,7 +1271,10 @@ POST /api/nfl/train
 - NFL team pages need standing, division table, profile ranks, quarterback,
   player leaders, recent games, next game, and playoff odds. If `sport` is
   `nfl`, do not render soccer shots, draws, or lineups.
-- NFL standings, projected tables, and playoffs are separate queries.
+- NFL standings, projected tables, playoffs, the bracket, games, and
+  player projections are separate queries.
+- Projected NFL tables show `projected_wins`, `projected_losses`, and
+  `bye_pct`. Game screens use `/api/nfl/games` by week or date.
 - NFL percentages are fractions from 0 to 1. Group real and projected
   tables by division, conference, and overall.
 - Read an NFL club's next game from the NFL team page.

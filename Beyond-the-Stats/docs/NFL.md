@@ -30,9 +30,17 @@ Play-by-play files are not loaded in this first pass. The weekly player file alr
 
 `GET /api/nfl/standings` and `GET /api/nfl/tables/real` return the live real tables, each team's season profile and quarterback, that team's leading passer, rusher, and receiver, and league leaders in passing, rushing, and receiving yards.
 
-`GET /api/nfl/tables/projected` returns the simulated season tables and odds grouped by division, conference, and overall.
+`GET /api/nfl/tables/projected` returns the simulated season tables and odds grouped by division, conference, and overall. Each row includes `projected_wins`, `projected_losses`, `projected_record`, and `bye_pct`, the chance of the first-round playoff bye.
 
-`GET /api/nfl/playoffs` returns the current and projected playoff seeds, the projected bracket, stage odds, and the most likely conference and Super Bowl winners.
+`GET /api/nfl/playoffs` returns the current and projected playoff seeds, the projected bracket, stage odds, bye odds, and the most likely conference and Super Bowl winners.
+
+`GET /api/nfl/playoffs/bracket` returns the playoff bracket built from the most likely simulation results, through the Super Bowl.
+
+`GET /api/nfl/games` returns regular-season games. Query `week` for one NFL week, `date` or `gameday` for one date, and `team` for one club. With no filter it returns the next week that still has an unplayed game. `week=all` returns the season. Unplayed games include the projected winner from the season simulation when that snapshot is available.
+
+`GET /api/nfl/games/<game_id>` returns one game, the projected winner, and player projections for passing yards, passing touchdowns, rushing yards, rushing touchdowns, receiving yards, and receiving touchdowns.
+
+`GET /api/nfl/players` returns current-season player totals. `GET /api/nfl/players/projections` returns season projections for those same stats. Both accept `team`, `position`, and `limit`.
 
 `GET /api/nfl/tables` returns display tables for the app and website. `real` is the current standing from completed games, ranked with the official NFL division and conference tiebreakers, and grouped by division, conference, and overall. `projected` is the simulated season table, with expected wins and the same groupings. `playoffs` includes the current seeds, a projected bracket, the most likely conference and Super Bowl winners, and each team's chance to win the division, make the playoffs, earn each playoff seed, and reach the wild card, divisional round, conference championship, and Super Bowl. `conference_pct` is the chance to reach the Super Bowl. `super_bowl_pct` is the chance to win it. The pipeline stores the latest snapshot in `nfl_table_snapshots`. A request without `runs` returns that snapshot, including the previous snapshot while a refresh is still rewriting it. The API keeps the NFL history and model in memory so matchup, team, and standings requests do not rescan the player-week table. Optional filters: `conference=AFC|NFC`, `division=East|North|South|West`, `runs=100..5000`.
 

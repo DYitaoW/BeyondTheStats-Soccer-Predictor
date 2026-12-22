@@ -131,6 +131,37 @@ class NflApiTests(unittest.TestCase):
         )
         store.upsert_games(conn, games)
         store.upsert_team_weeks(conn, team_rows)
+        store.upsert_player_weeks(
+            conn,
+            [
+                {
+                    "player_id": "buf-qb",
+                    "game_id": f"{current}_01_BUF_TEAM",
+                    "season": current,
+                    "week": 1,
+                    "season_type": "REG",
+                    "team": "BUF",
+                    "player_display_name": "Josh Allen",
+                    "position": "QB",
+                    "passing_yards": 280,
+                    "passing_tds": 2,
+                    "rushing_yards": 30,
+                    "rushing_tds": 1,
+                },
+                {
+                    "player_id": "buf-rb",
+                    "game_id": f"{current}_01_BUF_TEAM",
+                    "season": current,
+                    "week": 1,
+                    "season_type": "REG",
+                    "team": "BUF",
+                    "player_display_name": "James Cook",
+                    "position": "RB",
+                    "rushing_yards": 90,
+                    "rushing_tds": 1,
+                },
+            ],
+        )
         conn.commit()
         conn.close()
 
@@ -305,6 +336,67 @@ class NflApiTests(unittest.TestCase):
             second = model.predict_home_win("BUF", "MIA", db_path=self.db, model_path=self.root / "nfl_model.joblib")
         self.assertEqual(calls["games"], 1)
         self.assertAlmostEqual(first["prob_home_win"], second["prob_home_win"], places=6)
+
+    def test_projected_tables_include_win_loss_and_bye_odds(self):
+        response = self.client.get("/api/nfl/tables/projected", params={"runs": "100"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        bills = next(row for row in payload["projected"]["overall"] if row["team"] == "BUF")
+        self.assertIn("projected_wins", bills)
+        self.assertIn("projected_losses", bills)
+        self.assertIn("projected_record", bills)
+        self.assertIn("bye_pct", bills)
+        self.assertTrue(payload["bye_odds"])
+        self.assertIn("bye_pct", payload["bye_odds"][0])
+
+    def test_games_can_be_queried_by_week_and_date(self):
+        season = ingest_season()
+        by_week = self.client.get("/api/nfl/games", params={"week": "2"})
+        self.assertEqual(by_week.status_code, 200, by_week.text)
+        games = by_week.json()["games"]
+        self.assertEqual(len(games), 1)
+        self.assertEqual(games[0]["home_team"], "MIA")
+        self.assertEqual(games[0]["status"], "scheduled")
+        self.assertIn(games[0]["projection"]["projected_winner"], {"BUF", "MIA"})
+        by_date = self.client.get("/api/nfl/games", params={"date": f"{season}-09-14"})
+        self.assertEqual(by_date.status_code, 200, by_date.text)
+        self.assertEqual(by_date.json()["games"][0]["game_id"], games[0]["game_id"])
+        detail = self.client.get(f"/api/nfl/games/{games[0]['game_id']}")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        game = detail.json()["game"]
+        self.assertEqual(game["projection"]["projected_winner"], games[0]["projection"]["projected_winner"])
+        self.assertEqual(game["players"]["away"]["passer"]["name"], "Josh Allen")
+        self.assertIn("passing_yards", game["players"]["away"]["passer"]["projected_game"])
+
+    def test_player_stats_and_projections(self):
+        stats = self.client.get("/api/nfl/players", params={"team": "BUF", "position": "QB"})
+        self.assertEqual(stats.status_code, 200, stats.text)
+        passer = stats.json()["players"][0]
+        self.assertEqual(passer["name"], "Josh Allen")
+        self.assertEqual(passer["passing_yards"], 280)
+        projected = self.client.get("/api/nfl/players/projections", params={"team": "Bills"})
+        self.assertEqual(projected.status_code, 200, projected.text)
+        allen = next(row for row in projected.json()["players"] if row["name"] == "Josh Allen")
+        self.assertGreater(allen["projected"]["passing_yards"], allen["current"]["passing_yards"])
+        self.assertIn("passing_tds", allen["projected"])
+        self.assertIn("rushing_tds", allen["projected"])
+
+    def test_playoff_bracket_uses_likely_winners(self):
+        response = self.client.get("/api/nfl/playoffs/bracket", params={"runs": "100"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        bracket = payload["bracket"]
+        self.assertIn("AFC", bracket["conferences"])
+        self.assertIn("NFC", bracket["conferences"])
+        wild = [row for row in bracket["conferences"]["AFC"] if row["round"] == "wild_card"]
+        self.assertEqual(len(wild), 3)
+        self.assertTrue(all(row.get("projected_winner") for row in wild))
+        self.assertTrue(any(row["round"] == "conference" for row in bracket["conferences"]["AFC"]))
+        self.assertIn(payload["bracket"]["super_bowl"]["projected_winner"], {
+            payload["bracket"]["super_bowl"]["home_team"],
+            payload["bracket"]["super_bowl"]["away_team"],
+        })
+        self.assertTrue(payload["bye_odds"])
 
     def test_train_requires_admin_token(self):
         denied = self.client.post("/api/nfl/train")

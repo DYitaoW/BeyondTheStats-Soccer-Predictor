@@ -27,6 +27,13 @@ NFL_ENDPOINTS = (
     "GET /api/nfl/tables/real",
     "GET /api/nfl/tables/projected",
     "GET /api/nfl/playoffs",
+    "GET /api/nfl/playoffs/bracket",
+    "GET /api/nfl/games",
+    "GET /api/nfl/games?week=16",
+    "GET /api/nfl/games?date=2026-12-25",
+    "GET /api/nfl/games/<game_id>",
+    "GET /api/nfl/players",
+    "GET /api/nfl/players/projections",
     "GET /api/nfl/pipeline",
     "POST /api/nfl/refresh",
     "POST /api/nfl/retrain",
@@ -145,6 +152,94 @@ def _filtered_response(payload: dict):
     if filtered is None:
         return jsonify({"ok": False, "error": "conference must be AFC or NFC and division East, North, South, or West"}), 400
     return jsonify(filtered)
+
+
+@nfl_bp.get("/api/nfl/playoffs/bracket")
+def api_nfl_playoff_bracket():
+    """Most likely playoff bracket from the season simulations."""
+    runs, error = _runs_arg()
+    if error:
+        return error
+    try:
+        from nfl.projections import playoff_bracket
+
+        return jsonify(playoff_bracket(runs=runs))
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "NFL model is not trained yet. POST /api/nfl/train first."}), 409
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@nfl_bp.get("/api/nfl/games")
+def api_nfl_games():
+    """Regular-season games for one week, one date, or one team."""
+    try:
+        from nfl.projections import list_games
+
+        return jsonify(
+            list_games(
+                week=request.args.get("week"),
+                date=request.args.get("date") or request.args.get("gameday"),
+                team=request.args.get("team"),
+            )
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@nfl_bp.get("/api/nfl/games/<game_id>")
+def api_nfl_game(game_id: str):
+    """One game with the projected winner and player stat projections."""
+    try:
+        from nfl.projections import game_detail
+
+        return jsonify(game_detail(game_id))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@nfl_bp.get("/api/nfl/players")
+def api_nfl_players():
+    """Current-season player totals."""
+    try:
+        from nfl.projections import player_stats
+
+        limit = int(request.args.get("limit") or 50)
+        return jsonify(
+            player_stats(
+                team=request.args.get("team"),
+                position=request.args.get("position"),
+                limit=limit,
+            )
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@nfl_bp.get("/api/nfl/players/projections")
+def api_nfl_player_projections():
+    """Season player projections for passing, rushing, and receiving."""
+    try:
+        from nfl.projections import player_projections
+
+        limit = int(request.args.get("limit") or 50)
+        return jsonify(
+            player_projections(
+                team=request.args.get("team"),
+                position=request.args.get("position"),
+                limit=limit,
+            )
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
 
 
 @nfl_bp.get("/api/nfl/tables")

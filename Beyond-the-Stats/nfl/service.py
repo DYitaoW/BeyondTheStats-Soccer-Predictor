@@ -179,9 +179,22 @@ def team_page(team: str) -> dict:
         except Exception:
             pass
     odds = None
+    projected = None
     try:
         tables = season_tables(runs=None)
         odds = next((row for row in tables.get("playoff_odds") or [] if row.get("team") == abbr), None)
+        projected_row = next(
+            (row for row in ((tables.get("projected") or {}).get("overall") or []) if row.get("team") == abbr),
+            None,
+        )
+        if projected_row:
+            projected = {
+                "projected_wins": projected_row.get("projected_wins", projected_row.get("expected_wins")),
+                "projected_losses": projected_row.get("projected_losses", projected_row.get("expected_losses")),
+                "projected_ties": projected_row.get("projected_ties", projected_row.get("expected_ties")),
+                "projected_record": projected_row.get("projected_record"),
+                "bye_pct": projected_row.get("bye_pct"),
+            }
     except Exception:
         odds = None
     return {
@@ -201,6 +214,7 @@ def team_page(team: str) -> dict:
         "upcoming_games": upcoming,
         "next_game": next_game,
         "odds": odds,
+        "projected": projected,
     }
 
 
@@ -293,8 +307,9 @@ def projected_tables(*, runs: int | None = None) -> dict:
         "season": tables.get("season"),
         "simulation_runs": tables.get("simulation_runs"),
         "remaining_games": tables.get("remaining_games"),
-        "projected": tables.get("projected"),
+        "projected": _with_projected_records(tables.get("projected")),
         "odds": tables.get("odds"),
+        "bye_odds": ((tables.get("playoffs") or {}).get("bye_odds") or []),
         "note": tables.get("note"),
     }
 
@@ -309,6 +324,8 @@ def playoff_board(*, runs: int | None = None) -> dict:
         "playoffs": tables.get("playoffs"),
         "playoff_odds": tables.get("playoff_odds"),
         "playoff_picture": tables.get("playoff_picture"),
+        "bye_odds": ((tables.get("playoffs") or {}).get("bye_odds") or []),
+        "bracket": ((tables.get("playoffs") or {}).get("bracket") or {}),
     }
 
 
@@ -518,6 +535,24 @@ def season_tables(*, runs: int | None = 1500, force: bool = False) -> dict:
     return payload
 
 
+def _with_projected_records(projected: dict | None) -> dict:
+    payload = dict(projected or {})
+    overall = []
+    for row in payload.get("overall") or []:
+        item = dict(row)
+        if "projected_wins" not in item and "expected_wins" in item:
+            item["projected_wins"] = item.get("expected_wins")
+            item["projected_losses"] = item.get("expected_losses")
+            item["projected_ties"] = item.get("expected_ties")
+            ties = item.get("projected_ties") or 0
+            wins = item.get("projected_wins")
+            losses = item.get("projected_losses")
+            item["projected_record"] = f"{wins}-{losses}-{ties}" if ties else f"{wins}-{losses}"
+        overall.append(item)
+    payload["overall"] = overall
+    return payload
+
+
 def _utc_now() -> str:
     from datetime import datetime, timezone
 
@@ -529,7 +564,7 @@ def _fingerprint() -> str:
     stamp = str(model_path.stat().st_mtime_ns) if model_path.is_file() else "missing"
     conn = store.connect()
     try:
-        return "tables-v2:" + model.data_fingerprint(conn) + ":" + stamp
+        return "tables-v3:" + model.data_fingerprint(conn) + ":" + stamp
     finally:
         conn.close()
 
