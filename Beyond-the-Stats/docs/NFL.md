@@ -20,6 +20,8 @@ Play-by-play files are not loaded in this first pass. The weekly player file alr
 
 ## On-demand training and testing API
 
+`GET /api/nfl` lists these routes and returns the same status payload as `GET /api/nfl/status`.
+
 `POST /api/nfl/train` needs `X-Admin-Token`. It checks nflverse for changed files, retrains the NFL model, and does not start the soccer pipeline.
 
 `GET /api/nfl/matchup?team_a=BUF&team_b=MIA` returns each side's win probability, decimal odds, and American odds. If those teams have a game on the current schedule, the scheduled home team is used. The reply also includes each team's season offense and defense ranks and the listed quarterback, including whether that quarterback is a backup or ruled out.

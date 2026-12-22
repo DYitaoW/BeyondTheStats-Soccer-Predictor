@@ -8,6 +8,7 @@ backend use REST and do not need this process; ``!bts`` commands do.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
 import signal
 import subprocess
@@ -21,6 +22,7 @@ DISCORD_BOT_PID_NAME = "discord_ops_bot.pid"
 DISCORD_BOT_LOG_NAME = "discord_ops_bot.log"
 DISCORD_BOT_LOCK_NAME = "discord_ops_bot.lock"
 DISCORD_BOT_START_LOCK_NAME = "discord_ops_bot.start.lock"
+DISCORD_BOT_SCRIPT_STAMP_NAME = "discord_ops_bot.script"
 
 _INSTANCE_LOCK_FH = None
 
@@ -133,6 +135,31 @@ def discord_ops_bot_start_lock_path(app_dir: Path) -> Path:
     return app_dir / "Output" / "Logs" / DISCORD_BOT_START_LOCK_NAME
 
 
+def discord_ops_bot_script_stamp_path(app_dir: Path) -> Path:
+    return app_dir / "Output" / "Logs" / DISCORD_BOT_SCRIPT_STAMP_NAME
+
+
+def discord_ops_bot_script_fingerprint(app_dir: Path) -> str:
+    """Return a content hash of the bot script, or empty when the script is missing."""
+    script = app_dir / "scripts" / "discord_ops_bot.py"
+    if not script.is_file():
+        return ""
+    try:
+        return hashlib.sha256(script.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def write_discord_bot_script_stamp(app_dir: Path) -> None:
+    """Record which bot script the running process was started from."""
+    fingerprint = discord_ops_bot_script_fingerprint(app_dir)
+    if not fingerprint:
+        return
+    stamp_path = discord_ops_bot_script_stamp_path(app_dir)
+    stamp_path.parent.mkdir(parents=True, exist_ok=True)
+    stamp_path.write_text(fingerprint + "\n", encoding="utf-8")
+
+
 def _pid_is_running(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -200,15 +227,22 @@ def list_discord_ops_bot_pids() -> list[int]:
 
 
 def _discord_bot_script_changed(app_dir: Path) -> bool:
-    """True when the bot script is newer than the pid file written at the last start."""
-    script = app_dir / "scripts" / "discord_ops_bot.py"
-    pid_path = discord_ops_bot_pid_path(app_dir)
-    if not script.is_file() or not pid_path.is_file():
+    """True when the running bot was not started from the current script.
+
+    The pid file is rewritten whenever a running bot is kept, so its timestamp
+    cannot show whether ``discord_ops_bot.py`` changed after that process started.
+    """
+    fingerprint = discord_ops_bot_script_fingerprint(app_dir)
+    if not fingerprint:
         return False
+    stamp_path = discord_ops_bot_script_stamp_path(app_dir)
+    if not stamp_path.is_file():
+        return True
     try:
-        return script.stat().st_mtime > pid_path.stat().st_mtime
+        recorded = stamp_path.read_text(encoding="utf-8").strip()
     except OSError:
-        return False
+        return True
+    return recorded != fingerprint
 
 
 def discord_ops_bot_pid(app_dir: Path) -> int | None:
@@ -328,6 +362,10 @@ def _stop_discord_ops_bot_unlocked(app_dir: Path, emit: Printer) -> None:
         pid_path.unlink(missing_ok=True)
     except Exception:
         pass
+    try:
+        discord_ops_bot_script_stamp_path(app_dir).unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def _keep_one_discord_bot(app_dir: Path, printer: Printer) -> int | None:
@@ -363,8 +401,8 @@ def start_discord_ops_bot(
 
     ``restart=True`` (``startbts``) always replaces a running process so a
     pull picks up script changes. ``restart=False`` (backend boot) leaves a
-    healthy process alone so launchd restarts do not drop an already
-    connected command listener.
+    healthy process alone when it was started from the current script, and
+    restarts it when ``discord_ops_bot.py`` changed so slash commands sync.
     """
     emit = printer or _noop_print
     with _start_lock(app_dir):
@@ -445,12 +483,17 @@ def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer
         return None
     log_fh.close()
     pid_path.write_text(str(proc.pid), encoding="utf-8")
+    write_discord_bot_script_stamp(app_dir)
     ready = _wait_for_bot_ready(proc, log_path, mode, start_offset=log_offset)
     if proc.poll() is not None:
         emit(f"[!] Discord ops bot exited during startup (rc={proc.returncode}). See {log_path}")
         _emit_log_tail(log_path, emit, start_offset=log_offset)
         try:
             pid_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        try:
+            discord_ops_bot_script_stamp_path(app_dir).unlink(missing_ok=True)
         except Exception:
             pass
         return None
@@ -462,6 +505,13 @@ def _start_discord_ops_bot_locked(app_dir: Path, *, restart: bool, emit: Printer
     emit(f"    Log: {log_path}")
     if not ready:
         _emit_log_tail(log_path, emit, start_offset=log_offset)
+    elif mode == "bot":
+        synced = _wait_for_slash_sync(proc, log_path, start_offset=log_offset)
+        if synced:
+            emit("[+] Discord slash commands synced. Type /bts nfl or /nfl in the ops channel.")
+        else:
+            emit("[!] Discord bot logged in, but slash-command sync is not confirmed yet.")
+            _emit_log_tail(log_path, emit, start_offset=log_offset)
     return proc.pid
 
 
@@ -509,6 +559,38 @@ def _wait_for_bot_ready(
             return True
         time.sleep(0.25)
     return False
+
+
+def _wait_for_slash_sync(
+    proc: subprocess.Popen,
+    log_path: Path,
+    timeout_s: float = 20.0,
+    start_offset: int = 0,
+) -> bool:
+    """Wait until this start logs a slash-command sync result."""
+    deadline = time.time() + max(1.0, timeout_s)
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            return False
+        try:
+            with log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                handle.seek(max(0, start_offset))
+                text = handle.read()
+        except Exception:
+            text = ""
+        lowered = text.lower()
+        if "synced " in lowered:
+            return True
+        if proc.poll() is not None:
+            return False
+        time.sleep(0.25)
+    try:
+        with log_path.open("r", encoding="utf-8", errors="replace") as handle:
+            handle.seek(max(0, start_offset))
+            lowered = handle.read().lower()
+    except Exception:
+        return False
+    return "synced " in lowered
 
 
 def ensure_discord_ops_bot(app_dir: Path, *, printer: Optional[Printer] = None) -> int | None:

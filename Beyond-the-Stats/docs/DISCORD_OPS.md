@@ -101,7 +101,7 @@ cd Beyond-the-Stats
 | `/bts nfl refresh` or `/nfl refresh` | Refresh NFL data after soccer is idle. Ops user only. |
 | `/bts nfl retrain` or `/nfl retrain` or `/nfl train` | Force an NFL retrain. Ops user only. |
 
-After a pull, run `python startbts` so the bot restarts and syncs the new slash commands. A backend restart alone used to leave an already-running bot on the old command list.
+Start the backend with `python3 startbts`. That command restarts the Discord bot from the launchd install, reloads the backend, waits until `/api/health` and `/api/nfl/status` answer, and queues the NFL refresh. It also waits for the slash-command sync and prints the result. The log should include `/bts nfl` and `/nfl`. A backend restart also restarts the bot when the script hash no longer matches the process that is already running. The bot syncs those commands to the ops server and replaces the previous global command list, so Discord is not left showing an older `/bts` menu.
 
 The prefix is `DISCORD_COMMAND_PREFIX` (default `!bts`). Public commands are
 accepted in `DISCORD_CHANNEL_ID`, and in a DM from `DISCORD_OPS_USER_ID`.
