@@ -73,6 +73,7 @@ BeyondTheStats-Soccer-Predictor/        # Workspace root
     │   ├── mls/files/ + Data/         # MLS & Liga MX models and data
     │   ├── extra/files/ + Data/       # Argentina / Brazil / Japan
     │   └── womens/files/ + Data/      # NWSL & WSL
+    ├── nfl/                           # NFL ingest, store, and simple model (separate from soccer)
     ├── shared/                        # Shared cross-cutting modules
     │   ├── paths.py                   # Canonical filesystem paths
     │   ├── sqlite_store.py            # SQLite database interface & migrations
@@ -141,6 +142,9 @@ BeyondTheStats-Soccer-Predictor/        # Workspace root
 ## 4. Database Architecture (SQLite Store)
 
 The primary database is stored at `Beyond-the-Stats/Output/Status/bts_store.db` (`shared.paths.SQLITE_STORE_FILE`, overridable with `BTS_SQLITE_STORE_PATH`) and managed via [`shared/sqlite_store.py`](file:///Users/yitao/BtS/BeyondTheStats-Soccer-Predictor/Beyond-the-Stats/shared/sqlite_store.py).
+
+### NFL store (separate from soccer)
+NFL history is **not** written to `bts_store.db` or the soccer `upcoming_games` / `past_games` / `live_score_history` tables. `nfl.ingest.ensure_historical_data` downloads nflverse schedules, team-week stats, and player-week stats only when the cached file is missing or the remote file changed, and upserts `Output/NFL/nfl_store.db` (`shared.paths.NFL_STORE_FILE`, override `BTS_NFL_STORE_PATH` or `BTS_NFL_OUTPUT_DIR`). Tables: `nfl_games`, `nfl_team_week`, `nfl_player_week`, `nfl_sources`, `nfl_meta`. `nfl.model.train_model` fits a standardized logistic home-win model from prior-game team features and writes `Output/NFL/nfl_model.joblib`. CLI: `python -m nfl ingest|train|status|predict`. Live ESPN NFL polling is not included yet. See `docs/NFL.md`.
 
 ### Core Tables & Schemas
 1. **`upcoming_games`**:
@@ -407,6 +411,7 @@ cd Beyond-the-Stats
 ./.venv2/bin/python -m unittest tests/test_backend_improvements.py
 ./.venv2/bin/python -m unittest tests/test_predict_match_core.py
 ./.venv2/bin/python -m unittest tests/test_espn_month_cache.py
+./.venv2/bin/python -m unittest tests/test_nfl_history.py
 ./.venv2/bin/python -m unittest tests/test_discord_ops.py
 ./.venv2/bin/python -m unittest tests/test_startbts_discord_ops.py
 ```
@@ -526,3 +531,4 @@ Before concluding your task, complete this checklist:
 | **2026-12-22** | Sports Expansion Archive And Database Cleanup Audit | Saved `docs/SPORTS_EXPANSION_ARCHIVE.md` with the NFL and other-sport data findings, and `docs/DATABASE_CLEANUP_AUDIT.md` with unused store helpers, the duplicate live-history index, and the unused congestion module. No schema or runtime behavior changed. | Documentation only. |
 | **2026-12-22** | UEFA League-Phase Tables, Rosters, And Simulations | 1. Champions League, Europa League, and Conference League real tables dropped every stored result whose round was blank, which is how ESPN league-phase games were saved. Standings now count those games, exclude knockout/qualifying, and rank with UEFA tie-breakers.<br>2. Real-table alignment used last season's `league_teams.json` field, so current clubs disappeared and old clubs sat on 0 games. `current_season_teams.json` now lists this season's 36 clubs per competition.<br>3. Predicted tables vanished when the league phase had no remaining fixtures (`sim_runs=0`) or when the roster was built only from upcoming games. Projections sample Poisson scorelines, keep a consistent W/D/L record, and publish the table after the phase ends. | Added `tests/test_uefa_league_phase_tables.py`. |
 | **2026-12-22** | Database Cleanup: Unused Store Helpers And Congestion Module | 1. `_ensure_schema` creates `idx_live_hist_away` once. The index itself stays.<br>2. Removed test-only store helpers `sync_upcoming_predictions_from_csvs`, `replace_live_score_history_snapshot`, and `migrate_squad_values_from_json`, plus CSV-only helpers those functions used. Production writes stay on `upsert_upcoming_games` and `upsert_live_score_history`; squad JSON migration stays inside `migrate_json_archives`.<br>3. Deleted unused `Website/features/congestion.py` and its exports. `features/recency.py` and `compute_weighted_team_form` stay.<br>4. JSON dual-write and `cleanup_canonical_team_names` were left in place. | Updated `tests/test_sqlite_store.py`. |
+| **2026-12-22** | NFL Historical Store And Simple Win Model | 1. Added `nfl/` separate from the soccer pipelines and `bts_store.db`.<br>2. `python -m nfl ingest` refreshes nflverse schedules, team-week stats, and player-week stats only when a source is missing or changed, and stores them in `Output/NFL/nfl_store.db`.<br>3. `python -m nfl train` fits a standardized logistic home-win model from prior-game team features. Live ESPN polling is not included. | Added `tests/test_nfl_history.py` and `docs/NFL.md`. |
