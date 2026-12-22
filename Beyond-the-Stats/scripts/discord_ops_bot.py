@@ -268,8 +268,8 @@ def handle_command(content: str, api_base: str, author_id: str = "") -> str | No
             f"Commands: `/bts ping`, `/bts status`, `/bts lastrefresh`, `/bts help`.\n"
             f"Prefix fallback: `{prefix} ping`, `{prefix} status`, `{prefix} lastrefresh`, `{prefix} help`.\n"
             f"Admin (`DISCORD_OPS_USER_ID` only): `/bts restart`, `/bts refresh`, "
-            f"`/bts retrain`, `/bts pipeline`, `/bts logs`, `/nfl refresh`, `/nfl retrain`.\n"
-            f"NFL: `/bts nfl status`, `/bts nfl matchup`, `/nfl status`, `{prefix} nfl matchup BUF MIA`.\n"
+            f"`/bts retrain`, `/bts pipeline`, `/bts logs`, `/bts nfl refresh`, `/bts nfl retrain`.\n"
+            f"NFL: `/bts nfl status`, `/bts nfl matchup`, `{prefix} nfl matchup BUF MIA`.\n"
             "A successful automatic daily refresh stays quiet. Failures and on-demand refreshes still post."
         )
     if command == "nfl":
@@ -692,17 +692,24 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
                 )
             except Exception:
                 LOG.exception("[discord] slash-command sync failed for guild %s", getattr(guild, "id", guild))
-        global_ok = False
+        if guild_ok:
+            # Guild commands show up immediately. A second global copy makes
+            # Discord list /bts and /bts nfl twice, so clear the global set.
+            try:
+                await client.http.bulk_upsert_global_commands(client.application_id, [])
+                LOG.info("[discord] cleared global slash commands so the ops server lists each command once")
+                return True
+            except Exception:
+                LOG.exception("[discord] could not clear duplicate global slash commands")
+                return True
         try:
-            # Guild sync is instant in that server. Global sync replaces a
-            # previous global /bts registration that Discord clients may still show.
             synced_cmds = await client.tree.sync()
-            global_ok = True
             LOG.info(
                 "[discord] synced %s global slash commands: %s",
                 len(synced_cmds),
                 paths,
             )
+            return True
         except discord.Forbidden:
             LOG.error(
                 "[discord] slash-command sync forbidden. Re-invite the bot with the "
@@ -710,7 +717,7 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
             )
         except Exception:
             LOG.exception("[discord] slash-command sync failed")
-        return guild_ok or global_ok
+        return False
 
     def _build_client(message_content: bool) -> OpsClient:
         intents = discord.Intents.default()
@@ -898,7 +905,6 @@ def _register_slash_commands(tree: object, api_base: str) -> None:
     bts = BtsGroup()
     bts.add_command(NflGroup())
     tree.add_command(bts)
-    tree.add_command(NflGroup())
 
 
 def send_test_message() -> int:
