@@ -79,7 +79,10 @@ def _message_allowed(channel_id: str, author_id: str, is_dm: bool) -> bool:
 
 
 ADMIN_COMMANDS = {"restart", "refresh", "retrain", "pipeline", "logs"}
+PUBLIC_COMMANDS = {"ping", "status", "health", "lastrefresh", "last-refresh", "refreshed", "help", "?"}
+KNOWN_COMMANDS = ADMIN_COMMANDS | PUBLIC_COMMANDS
 DISCORD_MESSAGE_LIMIT = 1800
+SLOW_COMMANDS = {"status", "health", "lastrefresh", "last-refresh", "refreshed", "pipeline", "logs", "refresh", "retrain"}
 
 
 def parse_command(content: str) -> str | None:
@@ -89,6 +92,29 @@ def parse_command(content: str) -> str | None:
         return None
     rest = text[len(prefix) :].strip()
     return (rest.split() or ["help"])[0].lower()
+
+
+def normalize_incoming_command(content: str, bot_user_id: str = "") -> str:
+    """Turn a mention or bare command into the prefix form handle_command expects.
+
+    Discord delivers message content for DMs and @mentions even when the
+    Message Content privileged intent is off. Prefix commands in a guild
+    channel arrive with empty content unless that intent is enabled.
+    """
+    text = (content or "").strip()
+    if bot_user_id:
+        for token in (f"<@{bot_user_id}>", f"<@!{bot_user_id}>"):
+            if text.startswith(token):
+                text = text[len(token) :].strip()
+                break
+    if not text:
+        return ""
+    if parse_command(text) is not None:
+        return text
+    first = (text.split() or [""])[0].lower().lstrip("/")
+    if first in KNOWN_COMMANDS:
+        return f"{_command_prefix()} {text}"
+    return text
 
 
 def _admin_authorized(author_id: str) -> bool:
@@ -204,9 +230,10 @@ def handle_command(content: str, api_base: str, author_id: str = "") -> str | No
         return None
     if command in {"help", "?"}:
         return (
-            f"Commands: `{prefix} ping`, `{prefix} status`, `{prefix} lastrefresh`, `{prefix} help`.\n"
-            f"Admin (`DISCORD_OPS_USER_ID` only): `{prefix} restart`, `{prefix} refresh`, "
-            f"`{prefix} retrain`, `{prefix} pipeline`, `{prefix} logs`.\n"
+            f"Commands: `/bts ping`, `/bts status`, `/bts lastrefresh`, `/bts help`.\n"
+            f"Prefix fallback: `{prefix} ping`, `{prefix} status`, `{prefix} lastrefresh`, `{prefix} help`.\n"
+            f"Admin (`DISCORD_OPS_USER_ID` only): `/bts restart`, `/bts refresh`, "
+            f"`/bts retrain`, `/bts pipeline`, `/bts logs`.\n"
             "A successful automatic daily refresh stays quiet. Failures and on-demand refreshes still post."
         )
     if command == "ping":
@@ -294,6 +321,11 @@ def run_poll_only(api_base: str, interval_s: float) -> int:
     return 0
 
 
+def _want_message_content_intent() -> bool:
+    raw = (os.environ.get("DISCORD_MESSAGE_CONTENT_INTENT") or "1").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 def run_gateway_bot(api_base: str, interval_s: float) -> int:
     token = (os.environ.get("DISCORD_BOT_TOKEN") or "").strip()
     if not token:
@@ -301,77 +333,203 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
         return 2
     try:
         import discord
+        from discord import app_commands
     except ImportError:
         LOG.error("discord.py is not installed. pip install 'discord.py>=2.3,<3' or pass --poll-only.")
         return 2
 
-    intents = discord.Intents.default()
-    intents.message_content = True
-    client = discord.Client(intents=intents)
     stop = threading.Event()
+    watch_started = {"value": False}
+    synced = {"value": False}
+    empty_content_logged = {"value": False}
 
-    @client.event
-    async def on_ready() -> None:
-        LOG.info("[discord] logged in as %s", client.user)
-        snapshot = fetch_backend_snapshot(api_base)
-        notify_ops_event(
-            "ops_bot_started",
-            "Discord ops bot online",
-            description=(
-                f"pong · {now_et_label()}\n"
-                f"Last refresh: `{format_refresh_timestamp(snapshot.get('last_refresh_utc'))}`\n"
-                f"Watching `{api_base}/api/health`. Try `{_command_prefix()} lastrefresh`."
-            ),
-            level="ok",
-            fields={"When": now_et_label()},
-        )
-        watcher = threading.Thread(
-            target=_watch_loop,
-            args=(api_base, interval_s, stop),
-            name="discord-health-watch",
-            daemon=True,
-        )
-        watcher.start()
+    class OpsClient(discord.Client):
+        def __init__(self, *, intents: discord.Intents) -> None:
+            super().__init__(intents=intents)
+            self.tree = app_commands.CommandTree(self)
 
-    @client.event
-    async def on_message(message: discord.Message) -> None:
-        if message.author.bot:
-            return
-        content = message.content or ""
-        if not content.strip():
-            LOG.warning(
-                "[discord] received a message with empty content. "
-                "Enable Message Content Intent in the Discord Developer Portal."
+        async def setup_hook(self) -> None:
+            _register_slash_commands(self.tree, api_base)
+
+        async def on_ready(self) -> None:
+            LOG.info("[discord] logged in as %s", self.user)
+            if not synced["value"]:
+                await _sync_slash_commands(self)
+                synced["value"] = True
+            snapshot = fetch_backend_snapshot(api_base)
+            notify_ops_event(
+                "ops_bot_started",
+                "Discord ops bot online",
+                description=(
+                    f"pong · {now_et_label()}\n"
+                    f"Last refresh: `{format_refresh_timestamp(snapshot.get('last_refresh_utc'))}`\n"
+                    f"Watching `{api_base}/api/health`. Try `/bts ping` or `{_command_prefix()} ping`."
+                ),
+                level="ok",
+                fields={"When": now_et_label()},
             )
-            return
-        is_dm = message.guild is None
-        if not _message_allowed(str(message.channel.id), str(message.author.id), is_dm):
-            if parse_command(content):
-                LOG.info(
-                    "[discord] ignored command %r from channel=%s author=%s",
-                    content,
-                    message.channel.id,
-                    message.author.id,
+            if not watch_started["value"]:
+                watcher = threading.Thread(
+                    target=_watch_loop,
+                    args=(api_base, interval_s, stop),
+                    name="discord-health-watch",
+                    daemon=True,
                 )
-            return
-        reply = handle_command(content, api_base, author_id=str(message.author.id))
-        if reply:
-            LOG.info("[discord] command %r -> reply", parse_command(content))
-            await message.channel.send(reply)
-        elif parse_command(content) is None:
-            return
-        if parse_command(message.content) == "restart" and _admin_authorized(str(message.author.id)):
-            result = spawn_backend_restart()
-            if result.startswith("Could not") or result.startswith("Restart failed"):
-                await message.channel.send(result)
+                watcher.start()
+                watch_started["value"] = True
+
+        async def on_message(self, message: discord.Message) -> None:
+            if message.author.bot:
+                return
+            bot_id = str(self.user.id) if self.user else ""
+            mentioned = bool(self.user and self.user in message.mentions)
+            content = normalize_incoming_command(message.content or "", bot_id if mentioned else "")
+            if not content.strip():
+                if not empty_content_logged["value"]:
+                    empty_content_logged["value"] = True
+                    LOG.warning(
+                        "[discord] guild messages arrived with empty content. "
+                        "Discord hides prefix-command text unless Message Content Intent is enabled. "
+                        "Use /bts ping, or mention the bot: @Bot ping"
+                    )
+                return
+            is_dm = message.guild is None
+            if not _message_allowed(str(message.channel.id), str(message.author.id), is_dm):
+                if parse_command(content):
+                    LOG.info(
+                        "[discord] ignored command %r from channel=%s author=%s",
+                        content,
+                        message.channel.id,
+                        message.author.id,
+                    )
+                return
+            reply = handle_command(content, api_base, author_id=str(message.author.id))
+            if reply:
+                LOG.info("[discord] command %r -> reply", parse_command(content))
+                await message.channel.send(reply)
+            elif parse_command(content) is None:
+                return
+            if parse_command(content) == "restart" and _admin_authorized(str(message.author.id)):
+                result = spawn_backend_restart()
+                if result.startswith("Could not") or result.startswith("Restart failed"):
+                    await message.channel.send(result)
+
+    async def _sync_slash_commands(client: OpsClient) -> None:
+        guild = None
+        channel_id = _allowed_channel_id()
+        if channel_id:
+            try:
+                channel = client.get_channel(int(channel_id)) or await client.fetch_channel(int(channel_id))
+                guild = getattr(channel, "guild", None)
+            except Exception:
+                LOG.exception("[discord] could not resolve DISCORD_CHANNEL_ID=%s for slash-command sync", channel_id)
+        try:
+            if guild is not None:
+                client.tree.copy_global_to(guild=guild)
+                synced_cmds = await client.tree.sync(guild=guild)
+                LOG.info("[discord] synced %s guild slash commands to %s", len(synced_cmds), guild.id)
+            else:
+                synced_cmds = await client.tree.sync()
+                LOG.info("[discord] synced %s global slash commands", len(synced_cmds))
+        except discord.Forbidden:
+            LOG.error(
+                "[discord] slash-command sync forbidden. Re-invite the bot with the "
+                "applications.commands scope, then restart."
+            )
+        except Exception:
+            LOG.exception("[discord] slash-command sync failed")
+
+    def _build_client(message_content: bool) -> OpsClient:
+        intents = discord.Intents.default()
+        intents.message_content = bool(message_content)
+        return OpsClient(intents=intents)
 
     try:
-        client.run(token, log_handler=None)
+        _build_client(_want_message_content_intent()).run(token, log_handler=None)
+    except discord.PrivilegedIntentsRequired:
+        LOG.error(
+            "[discord] Message Content Intent is requested in code but disabled in the "
+            "Developer Portal. Reconnecting without that intent. Use /bts ping; "
+            "prefix commands like !bts ping need the intent, or mention the bot."
+        )
+        try:
+            _build_client(False).run(token, log_handler=None)
+        except KeyboardInterrupt:
+            pass
     except KeyboardInterrupt:
         pass
     finally:
         stop.set()
     return 0
+
+
+def _register_slash_commands(tree: object, api_base: str) -> None:
+    from discord import app_commands
+    import discord
+
+    class BtsGroup(app_commands.Group):
+        def __init__(self) -> None:
+            super().__init__(name="bts", description="Beyond the Stats backend ops")
+
+        async def _reply(self, interaction: discord.Interaction, command: str) -> None:
+            is_dm = interaction.guild is None
+            channel_id = str(interaction.channel_id or "")
+            author_id = str(interaction.user.id)
+            if not _message_allowed(channel_id, author_id, is_dm):
+                await interaction.response.send_message(
+                    "This bot only answers in the configured ops channel.",
+                    ephemeral=True,
+                )
+                return
+            if command in SLOW_COMMANDS:
+                await interaction.response.defer(thinking=True)
+            reply = handle_command(f"{_command_prefix()} {command}", api_base, author_id=author_id) or "No response."
+            if command in SLOW_COMMANDS:
+                await interaction.followup.send(reply)
+            else:
+                await interaction.response.send_message(reply)
+            if command == "restart" and _admin_authorized(author_id):
+                result = spawn_backend_restart()
+                if result.startswith("Could not") or result.startswith("Restart failed"):
+                    await interaction.followup.send(result)
+
+        @app_commands.command(name="ping", description="Check that the ops bot is alive")
+        async def ping(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "ping")
+
+        @app_commands.command(name="status", description="Backend health and last refresh")
+        async def status(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "status")
+
+        @app_commands.command(name="lastrefresh", description="Last refresh date and time in ET")
+        async def lastrefresh(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "lastrefresh")
+
+        @app_commands.command(name="help", description="List ops commands")
+        async def help_command(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "help")
+
+        @app_commands.command(name="restart", description="Reload the backend")
+        async def restart(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "restart")
+
+        @app_commands.command(name="refresh", description="Trigger an upcoming-prediction refresh")
+        async def refresh(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "refresh")
+
+        @app_commands.command(name="retrain", description="Trigger a model retrain")
+        async def retrain(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "retrain")
+
+        @app_commands.command(name="pipeline", description="Last pipeline step results")
+        async def pipeline(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "pipeline")
+
+        @app_commands.command(name="logs", description="Recent backend log lines")
+        async def logs(self, interaction: discord.Interaction) -> None:
+            await self._reply(interaction, "logs")
+
+    tree.add_command(BtsGroup())
 
 
 def send_test_message() -> int:

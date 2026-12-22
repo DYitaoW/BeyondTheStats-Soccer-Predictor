@@ -35,9 +35,10 @@ so it can poll `/api/health`.
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) → **New Application**.
 2. **Bot** → **Reset Token** → copy the token.
-3. Enable **Message Content Intent**.
-4. **OAuth2** → **URL Generator**: scopes `bot`; permissions **Send Messages**, **Embed Links**, **Read Message History**.
-5. Invite the bot to your server.
+3. Optional: enable **Message Content Intent** if you want `!bts ping` typed in a channel.
+   Slash commands (`/bts ping`) do not need that privileged intent.
+4. **OAuth2** → **URL Generator**: scopes `bot` and `applications.commands`; permissions **Send Messages**, **Embed Links**, **Read Message History**.
+5. Invite the bot to your server. If `/bts` does not appear, re-invite with those scopes.
 6. Enable Discord Developer Mode, right-click the channel → **Copy Channel ID**.
 7. Add to `.env`:
 
@@ -57,8 +58,9 @@ BTS_API_BASE=http://127.0.0.1:8000
 
 `python startbts stop` stops the backend and the bot. `python startbts status`
 shows whether the bot process is running. Logs go to
-`Output/Logs/discord_ops_bot.log`. Type commands as `!bts ping` in
-`DISCORD_CHANNEL_ID`. Message Content Intent must stay enabled.
+`Output/Logs/discord_ops_bot.log`. Type `/bts ping` in
+`DISCORD_CHANNEL_ID`. Prefix commands such as `!bts ping` work when
+Message Content Intent is enabled, or when you mention the bot.
 
 You can still run the bot by hand:
 
@@ -72,15 +74,15 @@ cd Beyond-the-Stats
 
 | Command | Result |
 |---|---|
-| `!bts ping` | Bot is alive |
-| `!bts status` | `/api/health` + last pipeline refresh |
-| `!bts lastrefresh` | Last refresh date and time in ET |
-| `!bts help` | Command list |
-| `!bts restart` | Reload the backend with `startbts` |
-| `!bts refresh` | `POST /api/refresh` |
-| `!bts retrain` | `POST /api/retrain` |
-| `!bts pipeline` | Last pipeline step results |
-| `!bts logs` | Recent backend / pipeline log lines |
+| `/bts ping` or `!bts ping` | Bot is alive |
+| `/bts status` or `!bts status` | `/api/health` + last pipeline refresh |
+| `/bts lastrefresh` or `!bts lastrefresh` | Last refresh date and time in ET |
+| `/bts help` or `!bts help` | Command list |
+| `/bts restart` or `!bts restart` | Reload the backend with `startbts` |
+| `/bts refresh` or `!bts refresh` | `POST /api/refresh` |
+| `/bts retrain` or `!bts retrain` | `POST /api/retrain` |
+| `/bts pipeline` or `!bts pipeline` | Last pipeline step results |
+| `/bts logs` or `!bts logs` | Recent backend / pipeline log lines |
 
 The prefix is `DISCORD_COMMAND_PREFIX` (default `!bts`). Public commands are
 accepted in `DISCORD_CHANNEL_ID`, and in a DM from `DISCORD_OPS_USER_ID`.

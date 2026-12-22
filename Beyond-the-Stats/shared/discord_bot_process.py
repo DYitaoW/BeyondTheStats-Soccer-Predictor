@@ -25,13 +25,40 @@ def _noop_print(_message: str) -> None:
     return None
 
 
-def find_python_bin(app_dir: Path) -> Path:
-    """Find the virtualenv Python binary."""
+def _python_candidates(app_dir: Path) -> list[Path]:
+    found: list[Path] = []
     for venv_name in [".venv2", ".venv", "venv"]:
         candidate = app_dir / venv_name / "bin" / "python"
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
-    return Path(sys.executable)
+            found.append(candidate)
+    found.append(Path(sys.executable))
+    return found
+
+
+def _python_can_import(py_bin: Path, module: str) -> bool:
+    try:
+        result = subprocess.run(
+            [str(py_bin), "-c", f"import {module}"],
+            capture_output=True,
+            timeout=8.0,
+        )
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
+def find_python_bin(app_dir: Path, *, require_discord: bool = False) -> Path:
+    """Find the virtualenv Python binary.
+
+    For the Gateway bot, prefer an interpreter that can import discord.py.
+    The Mac Mini launchd plist uses ``venv``, while docs mention ``.venv2``.
+    """
+    candidates = _python_candidates(app_dir)
+    if require_discord:
+        for candidate in candidates:
+            if _python_can_import(candidate, "discord"):
+                return candidate
+    return candidates[0]
 
 
 def _env_file_candidates(app_dir: Path) -> list[Path]:
@@ -235,10 +262,19 @@ def start_discord_ops_bot(
     log_path = discord_ops_bot_log_path(app_dir)
     pid_path = discord_ops_bot_pid_path(app_dir)
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    py_bin = find_python_bin(app_dir)
+    py_bin = find_python_bin(app_dir, require_discord=(mode == "bot"))
     cmd = [str(py_bin), str(script)]
     if mode == "poll":
         cmd.append("--poll-only")
+    if mode == "bot" and not _python_can_import(py_bin, "discord"):
+        log_path = _append_discord_bot_log(
+            app_dir,
+            f"[discord-bot] {py_bin} cannot import discord.py. "
+            "Install with: pip install 'discord.py>=2.3,<3'",
+        )
+        emit(f"[!] Discord ops bot : {py_bin} cannot import discord.py")
+        emit(f"    Log: {log_path}")
+        return None
 
     log_fh = log_path.open("a", encoding="utf-8")
     log_fh.write(f"[discord-bot] starting Discord ops bot mode={mode} python={py_bin}\n")
@@ -258,18 +294,54 @@ def start_discord_ops_bot(
         return None
     log_fh.close()
     pid_path.write_text(str(proc.pid), encoding="utf-8")
-    time.sleep(0.4)
+    ready = _wait_for_bot_ready(proc, log_path, mode)
     if proc.poll() is not None:
-        emit(f"[!] Discord ops bot exited immediately (rc={proc.returncode}). See {log_path}")
+        emit(f"[!] Discord ops bot exited during startup (rc={proc.returncode}). See {log_path}")
+        _emit_log_tail(log_path, emit)
         try:
             pid_path.unlink(missing_ok=True)
         except Exception:
             pass
         return None
     label = "bot" if mode == "bot" else "webhook watcher"
-    emit(f"[+] Discord ops bot : started ({label}, pid {proc.pid})")
+    if ready:
+        emit(f"[+] Discord ops bot : started ({label}, pid {proc.pid})")
+    else:
+        emit(f"[!] Discord ops bot : process is running (pid {proc.pid}) but login is not confirmed yet")
     emit(f"    Log: {log_path}")
+    if not ready:
+        _emit_log_tail(log_path, emit)
     return proc.pid
+
+
+def _emit_log_tail(log_path: Path, emit: Printer, lines: int = 12) -> None:
+    try:
+        content = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception:
+        return
+    if not content:
+        return
+    emit("    Recent Discord bot log:")
+    for line in content[-max(1, lines) :]:
+        emit(f"      {line}")
+
+
+def _wait_for_bot_ready(proc: subprocess.Popen, log_path: Path, mode: str, timeout_s: float = 12.0) -> bool:
+    """Wait until the companion logs a successful login, or the process exits."""
+    needles = ("logged in as",) if mode == "bot" else ("watching", "watcher started", "Discord ops watcher")
+    deadline = time.time() + max(1.0, timeout_s)
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            return False
+        try:
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            text = ""
+        lowered = text.lower()
+        if any(needle.lower() in lowered for needle in needles):
+            return True
+        time.sleep(0.25)
+    return False
 
 
 def ensure_discord_ops_bot(app_dir: Path, *, printer: Optional[Printer] = None) -> int | None:
