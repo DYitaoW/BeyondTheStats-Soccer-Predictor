@@ -338,6 +338,10 @@ class DiscordBotCommandTests(unittest.TestCase):
             sorted(child.name for child in nfl_group.commands),
             ["matchup", "pipeline", "playoffs", "refresh", "retrain", "status", "tables", "team", "train"],
         )
+        paths = discord_ops_bot._slash_command_paths(tree)
+        self.assertIn("/bts nfl status", paths)
+        self.assertIn("/bts nfl matchup", paths)
+        self.assertIn("/nfl playoffs", paths)
 
     def test_lastrefresh_is_public_and_formats_eastern_time(self):
         snapshot = {

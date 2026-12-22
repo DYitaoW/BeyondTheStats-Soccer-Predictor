@@ -157,11 +157,14 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
                 with mock.patch.object(discord_bot_process, "find_python_bin", return_value=Path("/usr/bin/python3")):
                     with mock.patch.object(discord_bot_process, "_python_can_import", return_value=True):
                         with mock.patch.object(discord_bot_process, "_wait_for_bot_ready", return_value=True):
-                            with mock.patch.object(discord_bot_process, "stop_discord_ops_bot"):
-                                with mock.patch.object(discord_bot_process.subprocess, "Popen", return_value=fake) as popen:
-                                    pid = startbts.start_discord_ops_bot(app)
+                            with mock.patch.object(discord_bot_process, "_wait_for_slash_sync", return_value=True):
+                                with mock.patch.object(discord_bot_process, "stop_discord_ops_bot"):
+                                    with mock.patch.object(discord_bot_process.subprocess, "Popen", return_value=fake) as popen:
+                                        pid = startbts.start_discord_ops_bot(app)
             self.assertEqual(pid, 4242)
             self.assertEqual((app / "Output" / "Logs" / "discord_ops_bot.pid").read_text(encoding="utf-8"), "4242")
+            stamp = (app / "Output" / "Logs" / "discord_ops_bot.script").read_text(encoding="utf-8").strip()
+            self.assertEqual(stamp, discord_bot_process.discord_ops_bot_script_fingerprint(app))
             cmd = popen.call_args[0][0]
             self.assertEqual(cmd[1], "-u")
             self.assertTrue(str(cmd[2]).endswith("discord_ops_bot.py"))
@@ -191,6 +194,52 @@ class StartbtsDiscordProcessTests(unittest.TestCase):
     def test_ensure_leaves_running_bot(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp)
+            with mock.patch.object(discord_bot_process, "_keep_one_discord_bot", return_value=99):
+                with mock.patch.object(discord_bot_process.subprocess, "Popen") as popen:
+                    pid = discord_bot_process.ensure_discord_ops_bot(app, printer=lambda _msg: None)
+            self.assertEqual(pid, 99)
+            popen.assert_not_called()
+
+    def test_ensure_restarts_bot_when_script_hash_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            (app / "scripts").mkdir()
+            script = app / "scripts" / "discord_ops_bot.py"
+            script.write_text("print('old')\n", encoding="utf-8")
+            log_dir = app / "Output" / "Logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "discord_ops_bot.script").write_text(
+                discord_bot_process.discord_ops_bot_script_fingerprint(app) + "\n",
+                encoding="utf-8",
+            )
+            script.write_text("print('new nfl commands')\n", encoding="utf-8")
+            # Keeping a running bot rewrites the pid file. That used to hide the script change.
+            (log_dir / "discord_ops_bot.pid").write_text("99", encoding="utf-8")
+            fake = mock.Mock()
+            fake.pid = 100
+            fake.poll.return_value = None
+            with mock.patch.object(discord_bot_process, "_keep_one_discord_bot", return_value=99):
+                with mock.patch.object(discord_bot_process, "discord_ops_bot_mode", return_value="bot"):
+                    with mock.patch.object(discord_bot_process, "find_python_bin", return_value=Path("/usr/bin/python3")):
+                        with mock.patch.object(discord_bot_process, "_python_can_import", return_value=True):
+                            with mock.patch.object(discord_bot_process, "_wait_for_bot_ready", return_value=True):
+                                with mock.patch.object(discord_bot_process, "_wait_for_slash_sync", return_value=True):
+                                    with mock.patch.object(discord_bot_process, "_stop_discord_ops_bot_unlocked"):
+                                        with mock.patch.object(
+                                            discord_bot_process.subprocess, "Popen", return_value=fake
+                                        ) as popen:
+                                            pid = discord_bot_process.ensure_discord_ops_bot(
+                                                app, printer=lambda _msg: None
+                                            )
+            self.assertEqual(pid, 100)
+            popen.assert_called_once()
+
+    def test_ensure_leaves_bot_when_script_hash_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            (app / "scripts").mkdir()
+            (app / "scripts" / "discord_ops_bot.py").write_text("print('bot')\n", encoding="utf-8")
+            discord_bot_process.write_discord_bot_script_stamp(app)
             with mock.patch.object(discord_bot_process, "_keep_one_discord_bot", return_value=99):
                 with mock.patch.object(discord_bot_process.subprocess, "Popen") as popen:
                     pid = discord_bot_process.ensure_discord_ops_bot(app, printer=lambda _msg: None)

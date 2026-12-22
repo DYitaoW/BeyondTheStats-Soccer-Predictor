@@ -20,6 +20,7 @@ Usage (from ``Beyond-the-Stats/``)::
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import os
 import subprocess
@@ -35,7 +36,10 @@ from shared.discord_ops import ensure_ssl_certs  # noqa: E402
 
 ensure_ssl_certs()
 
-from shared.discord_bot_process import acquire_discord_bot_singleton  # noqa: E402
+from shared.discord_bot_process import (  # noqa: E402
+    acquire_discord_bot_singleton,
+    write_discord_bot_script_stamp,
+)
 from shared.discord_ops import (  # noqa: E402
     BackendHealthWatch,
     discord_ops_configured,
@@ -561,7 +565,7 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
 
     stop = threading.Event()
     watch_started = {"value": False}
-    synced = {"value": False}
+    synced = {"value": False, "retrying": False}
     empty_content_logged = {"value": False}
 
     class OpsClient(discord.Client):
@@ -582,8 +586,10 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
             except Exception:
                 LOG.exception("[discord] could not set online presence")
             if not synced["value"]:
-                await _sync_slash_commands(self)
-                synced["value"] = True
+                synced["value"] = await _sync_slash_commands(self)
+                if not synced["value"] and not synced["retrying"]:
+                    synced["retrying"] = True
+                    asyncio.create_task(_retry_slash_sync(self), name="discord-slash-sync-retry")
             snapshot = fetch_backend_snapshot(api_base)
             notify_ops_event(
                 "ops_bot_started",
@@ -642,32 +648,61 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
                 if result.startswith("Could not") or result.startswith("Restart failed"):
                     await message.channel.send(result)
 
-    async def _sync_slash_commands(client: OpsClient) -> None:
-        guild = None
+    async def _retry_slash_sync(client: OpsClient) -> None:
+        for delay_s in (5, 15, 30):
+            await asyncio.sleep(delay_s)
+            if synced["value"]:
+                return
+            synced["value"] = await _sync_slash_commands(client)
+            if synced["value"]:
+                return
+        synced["retrying"] = False
+
+    async def _sync_slash_commands(client: OpsClient) -> bool:
+        guilds = []
         channel_id = _allowed_channel_id()
         if channel_id:
             try:
                 channel = client.get_channel(int(channel_id)) or await client.fetch_channel(int(channel_id))
                 guild = getattr(channel, "guild", None)
+                if guild is not None:
+                    guilds.append(guild)
             except Exception:
                 LOG.exception("[discord] could not resolve DISCORD_CHANNEL_ID=%s for slash-command sync", channel_id)
-        try:
-            if guild is not None:
+        if not guilds:
+            guilds = list(getattr(client, "guilds", None) or [])
+        paths = ", ".join(_slash_command_paths(client.tree)) or "(none)"
+        guild_ok = False
+        for guild in guilds:
+            try:
                 client.tree.copy_global_to(guild=guild)
                 synced_cmds = await client.tree.sync(guild=guild)
+                guild_ok = True
                 LOG.info(
                     "[discord] synced %s guild slash commands to %s: %s",
                     len(synced_cmds),
                     guild.id,
-                    ", ".join(sorted(command.name for command in synced_cmds)),
+                    paths,
                 )
-            else:
-                synced_cmds = await client.tree.sync()
-                LOG.info(
-                    "[discord] synced %s global slash commands: %s",
-                    len(synced_cmds),
-                    ", ".join(sorted(command.name for command in synced_cmds)),
+            except discord.Forbidden:
+                LOG.error(
+                    "[discord] slash-command sync forbidden for guild %s. Re-invite the bot with the "
+                    "applications.commands scope, then restart.",
+                    getattr(guild, "id", guild),
                 )
+            except Exception:
+                LOG.exception("[discord] slash-command sync failed for guild %s", getattr(guild, "id", guild))
+        global_ok = False
+        try:
+            # Guild sync is instant in that server. Global sync replaces a
+            # previous global /bts registration that Discord clients may still show.
+            synced_cmds = await client.tree.sync()
+            global_ok = True
+            LOG.info(
+                "[discord] synced %s global slash commands: %s",
+                len(synced_cmds),
+                paths,
+            )
         except discord.Forbidden:
             LOG.error(
                 "[discord] slash-command sync forbidden. Re-invite the bot with the "
@@ -675,6 +710,7 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
             )
         except Exception:
             LOG.exception("[discord] slash-command sync failed")
+        return guild_ok or global_ok
 
     def _build_client(message_content: bool) -> OpsClient:
         intents = discord.Intents.default()
@@ -705,6 +741,29 @@ def run_gateway_bot(api_base: str, interval_s: float) -> int:
     finally:
         stop.set()
     return 0
+
+
+def _slash_command_paths(tree: object) -> list[str]:
+    """Return slash paths such as ``/bts nfl status`` for the sync log."""
+    paths: list[str] = []
+
+    def walk(command: object, prefix: str) -> None:
+        children = list(getattr(command, "commands", None) or [])
+        if not children:
+            paths.append(prefix)
+            return
+        for child in children:
+            name = str(getattr(child, "name", "") or "").strip()
+            if name:
+                walk(child, f"{prefix} {name}")
+
+    getter = getattr(tree, "get_commands", None)
+    commands = getter() if callable(getter) else []
+    for command in commands:
+        name = str(getattr(command, "name", "") or "").strip()
+        if name:
+            walk(command, f"/{name}")
+    return paths
 
 
 def _register_slash_commands(tree: object, api_base: str) -> None:
@@ -894,6 +953,7 @@ def main(argv: list[str] | None = None) -> int:
     if not acquire_discord_bot_singleton(SP_DIR):
         LOG.error("[discord] another Discord ops bot is already running; exiting to avoid a Gateway conflict")
         return 0
+    write_discord_bot_script_stamp(SP_DIR)
     if args.poll_only or not (os.environ.get("DISCORD_BOT_TOKEN") or "").strip():
         return run_poll_only(api_base, args.interval)
     return run_gateway_bot(api_base, args.interval)
