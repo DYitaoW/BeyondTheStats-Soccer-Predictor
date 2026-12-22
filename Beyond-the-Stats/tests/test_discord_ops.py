@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import ssl
 import sys
 import tempfile
 import unittest
@@ -32,6 +33,67 @@ class DiscordOpsConfigTests(unittest.TestCase):
             os.environ.pop("BTS_DISCORD_OPS_ALLOW_IN_TESTS", None)
             self.assertFalse(discord_ops.discord_ops_configured())
             self.assertFalse(discord_ops.notify_ops_event("backend_started", "Backend started"))
+
+    def test_ensure_ssl_certs_sets_ca_bundle(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SSL_CERT_FILE", None)
+            ca_path = discord_ops.ensure_ssl_certs()
+            self.assertTrue(ca_path)
+            self.assertTrue(Path(ca_path).is_file())
+            self.assertEqual(os.environ.get("SSL_CERT_FILE"), ca_path)
+
+    def test_default_ssl_context_uses_certifi_when_system_store_is_empty(self):
+        original_create = discord_ops._ORIGINAL_CREATE_DEFAULT_CONTEXT
+        ssl.create_default_context = original_create
+        discord_ops._SSL_READY = False
+
+        def empty_store(_context):
+            return None
+
+        with mock.patch.object(ssl.SSLContext, "set_default_verify_paths", empty_store):
+            bare = original_create()
+            self.assertEqual(bare.get_ca_certs(), [])
+            ca_path = discord_ops.ensure_ssl_certs()
+            self.assertTrue(ca_path)
+            ctx = ssl.create_default_context()
+            self.assertGreater(len(ctx.get_ca_certs()), 10)
+
+    def test_ensure_ssl_certs_refreshes_imported_aiohttp_context(self):
+        import aiohttp.connector as connector
+
+        empty = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        connector._SSL_CONTEXT_VERIFIED = empty
+        self.assertEqual(connector._SSL_CONTEXT_VERIFIED.get_ca_certs(), [])
+        ca_path = discord_ops.ensure_ssl_certs()
+        self.assertTrue(ca_path)
+        self.assertGreater(len(connector._SSL_CONTEXT_VERIFIED.get_ca_certs()), 10)
+        self.assertEqual(connector._SSL_CONTEXT_VERIFIED.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_http_json_uses_certifi_ssl_context(self):
+        captured = {}
+
+        class _FakeResponse:
+            status = 204
+
+            def read(self):
+                return b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def fake_urlopen(_request, timeout=8, context=None):
+            captured["timeout"] = timeout
+            captured["context"] = context
+            return _FakeResponse()
+
+        with mock.patch.object(discord_ops.urllib.request, "urlopen", side_effect=fake_urlopen):
+            status, _payload = discord_ops._http_json("GET", "https://discord.com/api/v10/gateway")
+        self.assertEqual(status, 204)
+        self.assertIsNotNone(captured.get("context"))
+        self.assertGreater(len(captured["context"].get_ca_certs()), 0)
 
     def test_load_ops_env_reads_second_file_when_first_lacks_token(self):
         with tempfile.TemporaryDirectory() as tmp:

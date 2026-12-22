@@ -21,6 +21,7 @@ import logging
 import os
 import queue
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -49,6 +50,8 @@ _QUEUE: queue.Queue[Optional[dict[str, Any]]] = queue.Queue()
 _WORKER: Optional[threading.Thread] = None
 _WORKER_LOCK = threading.Lock()
 _ENV_LOADED = False
+_SSL_READY = False
+_ORIGINAL_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
 
 
 def _truthy(raw: str, default: bool = False) -> bool:
@@ -62,9 +65,93 @@ def _project_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def ensure_ssl_certs() -> str:
+    """Point Python SSL at certifi so macOS / launchd can verify Discord HTTPS.
+
+    The python.org macOS builds often have an empty OpenSSL CA store, which
+    makes aiohttp raise CERTIFICATE_VERIFY_FAILED for discord.com. aiohttp
+    calls ``ssl.create_default_context()`` with no CA file, so this also
+    injects the certifi bundle into that default context. The rest of this
+    app already uses certifi for ESPN; the Discord bot process did not
+    import that setup.
+    """
+    global _SSL_READY
+    try:
+        import certifi
+
+        ca_path = certifi.where()
+    except Exception:
+        return ""
+    if not ca_path or not os.path.exists(ca_path):
+        return ""
+    os.environ.setdefault("SSL_CERT_FILE", ca_path)
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_path)
+    os.environ.setdefault("CURL_CA_BUNDLE", ca_path)
+
+    def _https_context() -> ssl.SSLContext:
+        return _ORIGINAL_CREATE_DEFAULT_CONTEXT(cafile=ca_path)
+
+    try:
+        ssl._create_default_https_context = _https_context
+    except Exception:
+        pass
+    if not _SSL_READY:
+        def _create_default_context(
+            purpose: ssl.Purpose = ssl.Purpose.SERVER_AUTH,
+            *,
+            cafile: Optional[str] = None,
+            capath: Optional[str] = None,
+            cadata: Optional[str] = None,
+        ) -> ssl.SSLContext:
+            if cafile is None and capath is None and cadata is None:
+                cafile = ca_path
+            return _ORIGINAL_CREATE_DEFAULT_CONTEXT(
+                purpose, cafile=cafile, capath=capath, cadata=cadata
+            )
+
+        ssl.create_default_context = _create_default_context  # type: ignore[assignment]
+        _SSL_READY = True
+    _refresh_aiohttp_ssl_context(ca_path)
+    return ca_path
+
+
+def _certifi_ssl_context(ca_path: str) -> ssl.SSLContext:
+    ctx = _ORIGINAL_CREATE_DEFAULT_CONTEXT(cafile=ca_path)
+    try:
+        ctx.set_alpn_protocols(("http/1.1",))
+    except Exception:
+        pass
+    return ctx
+
+
+def discord_ssl_context() -> ssl.SSLContext:
+    """Return an SSL context that can verify Discord on macOS Python builds."""
+    ca_path = ensure_ssl_certs()
+    if ca_path:
+        return _certifi_ssl_context(ca_path)
+    return ssl.create_default_context()
+
+
+def _refresh_aiohttp_ssl_context(ca_path: str) -> None:
+    """Replace aiohttp's import-time verified context with the certifi bundle.
+
+    aiohttp 3.x builds ``_SSL_CONTEXT_VERIFIED`` when ``aiohttp.connector`` is
+    imported. Patching ``ssl.create_default_context`` afterwards does not
+    update that cached context, which is what discord.py uses for Gateway TLS.
+    """
+    connector = sys.modules.get("aiohttp.connector")
+    if connector is None or not ca_path:
+        return
+    try:
+        connector._SSL_CONTEXT_VERIFIED = _certifi_ssl_context(ca_path)
+    except Exception:
+        pass
+
+
 def load_ops_env() -> None:
     """Load ``Beyond-the-Stats/.env`` or repo-root ``.env`` without overriding existing vars."""
     global _ENV_LOADED
+    ensure_ssl_certs()
     if _ENV_LOADED:
         return
     _ENV_LOADED = True
@@ -264,7 +351,7 @@ def _http_json(
         req_headers.update(headers)
     request = urllib.request.Request(url, data=body, headers=req_headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout, context=discord_ssl_context()) as response:
             raw = response.read()
             parsed: Any = None
             if raw:

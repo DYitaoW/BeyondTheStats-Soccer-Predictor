@@ -261,6 +261,15 @@ def _discord_child_env(app_dir: Path) -> dict[str, str]:
     env = dict(os.environ)
     for key, value in _read_env_map(app_dir).items():
         env.setdefault(key, value)
+    try:
+        from shared.discord_ops import ensure_ssl_certs
+
+        ca_path = ensure_ssl_certs()
+        if ca_path:
+            env.setdefault("SSL_CERT_FILE", ca_path)
+            env.setdefault("REQUESTS_CA_BUNDLE", ca_path)
+    except Exception:
+        pass
     return env
 
 
