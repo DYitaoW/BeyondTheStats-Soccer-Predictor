@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from nfl.paths import nfl_store_file
+from nfl.teams import LEGACY_CODES, normalize_team
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS nfl_meta (
@@ -82,7 +83,21 @@ CREATE TABLE IF NOT EXISTS nfl_injuries (
     PRIMARY KEY (season, week, team, player_id)
 );
 CREATE INDEX IF NOT EXISTS idx_nfl_injuries_week ON nfl_injuries(season, week, team);
+CREATE TABLE IF NOT EXISTS nfl_rosters (
+    season INTEGER NOT NULL,
+    week INTEGER NOT NULL,
+    team TEXT NOT NULL,
+    player_id TEXT NOT NULL,
+    position TEXT,
+    status TEXT,
+    player_name TEXT,
+    PRIMARY KEY (season, week, team, player_id)
+);
+CREATE INDEX IF NOT EXISTS idx_nfl_rosters_week ON nfl_rosters(season, week, team);
 """
+
+# Positions whose production is tracked player by player.
+SKILL_POSITIONS = ("QB", "RB", "FB", "WR", "TE")
 
 
 def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
@@ -92,7 +107,26 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_SCHEMA)
+    _migrate_team_codes(conn)
     return conn
+
+
+_TEAM_CODES_KEY = "team_codes_normalized_v1"
+
+
+def _migrate_team_codes(conn: sqlite3.Connection) -> None:
+    """Rewrite OAK, SD, and STL rows stored before codes were normalized. Runs once."""
+    if get_meta(conn, _TEAM_CODES_KEY) == "1":
+        return
+    for old, new in LEGACY_CODES.items():
+        conn.execute("UPDATE nfl_games SET home_team = ? WHERE home_team = ?", (new, old))
+        conn.execute("UPDATE nfl_games SET away_team = ? WHERE away_team = ?", (new, old))
+        conn.execute("UPDATE OR REPLACE nfl_team_week SET team = ? WHERE team = ?", (new, old))
+        conn.execute("UPDATE nfl_team_week SET opponent_team = ? WHERE opponent_team = ?", (new, old))
+        conn.execute("UPDATE nfl_player_week SET team = ? WHERE team = ?", (new, old))
+        conn.execute("UPDATE OR REPLACE nfl_injuries SET team = ? WHERE team = ?", (new, old))
+    set_meta(conn, _TEAM_CODES_KEY, "1")
+    conn.commit()
 
 
 def get_meta(conn: sqlite3.Connection, key: str) -> Optional[str]:
@@ -163,8 +197,8 @@ def upsert_games(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
                 _int_or_none(row.get("week")),
                 str(row.get("game_type") or ""),
                 str(row.get("gameday") or ""),
-                str(row.get("home_team") or ""),
-                str(row.get("away_team") or ""),
+                normalize_team(row.get("home_team")),
+                normalize_team(row.get("away_team")),
                 _int_or_none(row.get("home_score")),
                 _int_or_none(row.get("away_score")),
                 _int_or_none(row.get("home_rest")),
@@ -211,7 +245,7 @@ def upsert_team_weeks(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
     payload = []
     for row in rows:
         game_id = str(row.get("game_id") or "").strip()
-        team = str(row.get("team") or "").strip()
+        team = normalize_team(row.get("team"))
         if not game_id or not team:
             continue
         payload.append(
@@ -221,7 +255,7 @@ def upsert_team_weeks(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
                 _int_or_none(row.get("season")),
                 _int_or_none(row.get("week")),
                 str(row.get("season_type") or ""),
-                str(row.get("opponent_team") or ""),
+                normalize_team(row.get("opponent_team")),
                 json.dumps(row, default=str),
             )
         )
@@ -255,7 +289,7 @@ def upsert_player_weeks(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
                 _int_or_none(row.get("season")),
                 _int_or_none(row.get("week")),
                 str(row.get("season_type") or ""),
-                str(row.get("team") or ""),
+                normalize_team(row.get("team")),
                 str(row.get("player_display_name") or row.get("player_name") or ""),
                 str(row.get("position") or ""),
                 json.dumps(row, default=str),
@@ -284,7 +318,7 @@ def upsert_injuries(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
     payload = []
     for row in rows:
         player_id = str(row.get("gsis_id") or row.get("player_id") or "").strip()
-        team = str(row.get("team") or "").strip()
+        team = normalize_team(row.get("team"))
         season = _int_or_none(row.get("season"))
         week = _int_or_none(row.get("week"))
         if not player_id or not team or season is None or week is None:
@@ -319,18 +353,80 @@ def upsert_injuries(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
     return len(payload)
 
 
+def upsert_rosters(conn: sqlite3.Connection, rows: Iterable[dict]) -> int:
+    """Weekly roster status for skill positions only (QB, RB, FB, WR, TE)."""
+    payload = []
+    for row in rows:
+        position = str(row.get("position") or "").strip()
+        if position not in SKILL_POSITIONS:
+            continue
+        player_id = str(row.get("gsis_id") or row.get("player_id") or "").strip()
+        team = normalize_team(row.get("team"))
+        season = _int_or_none(row.get("season"))
+        week = _int_or_none(row.get("week"))
+        if not player_id or not team or season is None or week is None:
+            continue
+        payload.append(
+            (season, week, team, player_id, position, str(row.get("status") or ""), str(row.get("full_name") or ""))
+        )
+    conn.executemany(
+        """
+        INSERT INTO nfl_rosters(season, week, team, player_id, position, status, player_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(season, week, team, player_id) DO UPDATE SET
+            position = excluded.position,
+            status = excluded.status,
+            player_name = excluded.player_name
+        """,
+        payload,
+    )
+    return len(payload)
+
+
 def table_counts(conn: sqlite3.Connection) -> dict:
     counts = {}
-    for table in ("nfl_games", "nfl_team_week", "nfl_player_week", "nfl_injuries", "nfl_sources"):
+    for table in ("nfl_games", "nfl_team_week", "nfl_player_week", "nfl_injuries", "nfl_rosters", "nfl_sources"):
         counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
     return counts
+
+
+# Schedule columns kept only in payload_json. They feed the model and are not
+# returned by the API.
+GAME_EXTRA_FIELDS = (
+    "spread_line",
+    "total_line",
+    "home_moneyline",
+    "away_moneyline",
+    "location",
+    "roof",
+    "surface",
+    "temp",
+    "wind",
+    "div_game",
+    "gametime",
+    "stadium_id",
+)
+
+
+def game_extras(payload_json: Optional[str]) -> dict:
+    try:
+        payload = json.loads(payload_json or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    return {key: payload.get(key) for key in GAME_EXTRA_FIELDS}
 
 
 def load_games(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT * FROM nfl_games ORDER BY gameday, game_id"
     ).fetchall()
-    return [dict(row) for row in rows]
+    games = []
+    for row in rows:
+        game = dict(row)
+        payload_json = game.pop("payload_json", None)
+        game.update(game_extras(payload_json))
+        games.append(game)
+    return games
 
 
 def load_team_week_index(conn: sqlite3.Connection) -> dict[tuple[str, str], dict]:
@@ -366,10 +462,90 @@ def load_qb_week_index(conn: sqlite3.Connection) -> dict[tuple[str, str], list[d
                 "season": row["season"],
                 "week": row["week"],
                 "attempts": payload.get("attempts"),
+                "sacks_suffered": payload.get("sacks_suffered"),
                 "passing_epa": payload.get("passing_epa"),
+                "carries": payload.get("carries"),
+                "rushing_epa": payload.get("rushing_epa"),
                 "passing_yards": payload.get("passing_yards"),
             }
         )
+    return index
+
+
+def load_skill_week_index(conn: sqlite3.Connection) -> dict[tuple[str, str], list[dict]]:
+    """RB, FB, WR, and TE production keyed by (game_id, team)."""
+    index: dict[tuple[str, str], list[dict]] = {}
+    rows = conn.execute(
+        """
+        SELECT player_id, game_id, team, player_name, position,
+               json_extract(payload_json, '$.targets') AS targets,
+               json_extract(payload_json, '$.receiving_epa') AS receiving_epa,
+               json_extract(payload_json, '$.carries') AS carries,
+               json_extract(payload_json, '$.rushing_epa') AS rushing_epa
+        FROM nfl_player_week
+        WHERE position IN ('RB', 'FB', 'WR', 'TE')
+        """
+    )
+    for row in rows:
+        index.setdefault((row["game_id"], row["team"]), []).append(
+            {
+                "player_id": row["player_id"],
+                "player_name": row["player_name"],
+                "position": row["position"],
+                "targets": row["targets"],
+                "receiving_epa": row["receiving_epa"],
+                "carries": row["carries"],
+                "rushing_epa": row["rushing_epa"],
+            }
+        )
+    return index
+
+
+PLAYER_STAT_FIELDS = {
+    "attempts": "attempts",
+    "completions": "completions",
+    "passing_yards": "passing_yards",
+    "passing_tds": "passing_tds",
+    "interceptions": "passing_interceptions",
+    "sacks": "sacks_suffered",
+    "carries": "carries",
+    "rushing_yards": "rushing_yards",
+    "rushing_tds": "rushing_tds",
+    "targets": "targets",
+    "receptions": "receptions",
+    "receiving_yards": "receiving_yards",
+    "receiving_tds": "receiving_tds",
+}
+
+
+def load_player_stat_index(conn: sqlite3.Connection) -> dict[tuple[str, str], list[dict]]:
+    """Box-score lines of QB, RB, FB, WR, and TE players keyed by (game_id, team)."""
+    columns = ",\n".join(
+        f"COALESCE(json_extract(payload_json, '$.{source}'), 0) AS {name}" for name, source in PLAYER_STAT_FIELDS.items()
+    )
+    index: dict[tuple[str, str], list[dict]] = {}
+    for row in conn.execute(
+        f"""
+        SELECT player_id, game_id, team, player_name, position, {columns}
+        FROM nfl_player_week
+        WHERE position IN ('QB', 'RB', 'FB', 'WR', 'TE')
+        """
+    ):
+        item = {key: row[key] for key in ("player_id", "player_name", "position")}
+        for name in PLAYER_STAT_FIELDS:
+            try:
+                item[name] = float(row[name] or 0)
+            except (TypeError, ValueError):
+                item[name] = 0.0
+        index.setdefault((row["game_id"], row["team"]), []).append(item)
+    return index
+
+
+def load_roster_index(conn: sqlite3.Connection) -> dict[tuple[int, int, str], dict[str, str]]:
+    """Roster status keyed by (season, week, team), then player id."""
+    index: dict[tuple[int, int, str], dict[str, str]] = {}
+    for row in conn.execute("SELECT season, week, team, player_id, status FROM nfl_rosters"):
+        index.setdefault((int(row["season"]), int(row["week"]), row["team"]), {})[row["player_id"]] = str(row["status"] or "")
     return index
 
 

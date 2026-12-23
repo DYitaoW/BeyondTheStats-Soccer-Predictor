@@ -31,3 +31,9 @@ def nfl_model_file() -> Path:
     if os.environ.get("BTS_NFL_OUTPUT_DIR", "").strip():
         return nfl_output_dir() / "nfl_model.joblib"
     return Path(paths.NFL_MODEL_FILE)
+
+
+def nfl_player_model_file() -> Path:
+    if os.environ.get("BTS_NFL_OUTPUT_DIR", "").strip():
+        return nfl_output_dir() / "nfl_player_model.joblib"
+    return Path(paths.NFL_MODEL_FILE).with_name("nfl_player_model.joblib")

@@ -206,6 +206,21 @@ def ensure_historical_data(
                 summary.setdefault("errors", {})[f"injuries_{season}"] = str(exc)
             else:
                 _apply_refresh(conn, summary, injuries, kind="injury")
+            if include_players and season >= download.ROSTER_FIRST_SEASON:
+                try:
+                    roster = refresh_source(
+                        conn,
+                        f"roster_{season}",
+                        download.ROSTER_URL.format(season=season),
+                        force=force,
+                        downloader=downloader,
+                        head=head,
+                    )
+                except Exception as exc:
+                    summary.setdefault("missing", []).append(f"roster_{season}")
+                    summary.setdefault("errors", {})[f"roster_{season}"] = str(exc)
+                else:
+                    _apply_refresh(conn, summary, roster, kind="roster")
         store.set_meta(conn, "last_ingest_utc", _now_utc())
         store.set_meta(conn, "seasons", ",".join(str(s) for s in season_list))
         conn.commit()
@@ -228,6 +243,8 @@ def _apply_refresh(conn, summary: dict, result: dict, *, kind: str) -> None:
         written = store.upsert_team_weeks(conn, rows)
     elif kind == "injury":
         written = store.upsert_injuries(conn, rows)
+    elif kind == "roster":
+        written = store.upsert_rosters(conn, rows)
     else:
         written = store.upsert_player_weeks(conn, rows)
     summary["rows"][result["source_key"]] = written

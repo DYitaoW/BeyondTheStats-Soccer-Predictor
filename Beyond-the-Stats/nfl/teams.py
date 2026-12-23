@@ -84,6 +84,17 @@ _ALIASES.update(
 )
 
 
+# nflverse schedules and injury reports keep the code a franchise used at the
+# time; team and player stat files use today's code. Store everything under the
+# current code so a franchise keeps one history across a move.
+LEGACY_CODES = {"OAK": "LV", "SD": "LAC", "STL": "LA"}
+
+
+def normalize_team(code) -> str:
+    text = str(code or "").strip().upper()
+    return LEGACY_CODES.get(text, text)
+
+
 def resolve_team(value: str) -> str:
     text = " ".join(str(value or "").strip().lower().replace(".", "").split())
     if not text:

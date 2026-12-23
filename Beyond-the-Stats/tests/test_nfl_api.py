@@ -160,6 +160,8 @@ class NflApiTests(unittest.TestCase):
         self.assertEqual(payload["away_team"], "BUF")
         self.assertAlmostEqual(payload["home"]["probability"] + payload["away"]["probability"], 1.0, places=3)
         self.assertIn("american", payload["home"])
+        self.assertIsInstance(payload["home_skill_out"], list)
+        self.assertIsInstance(payload["away_skill_out"], list)
 
     def test_team_report_returns_ranks_and_quarterback(self):
         response = self.client.get("/api/nfl/team", params={"team": "Bills"})
@@ -179,6 +181,25 @@ class NflApiTests(unittest.TestCase):
         self.assertEqual({row["team"] for row in east}, {"BUF", "MIA", "NE", "NYJ"})
         self.assertTrue(all("playoff_pct" in row and "super_bowl_pct" in row for row in east))
         self.assertTrue(payload["playoff_picture"])
+
+    def test_api_output_never_mentions_betting_lines(self):
+        for path in (
+            "/api/nfl/status",
+            "/api/nfl/matchup?team_a=BUF&team_b=MIA",
+            "/api/nfl/matchup?team_a=BUF&team_b=KC",
+            "/api/nfl/team?team=BUF",
+            "/api/nfl/tables?runs=100",
+        ):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.text)
+            text = response.text.lower()
+            for word in ("spread", "moneyline", "total_line", "market"):
+                self.assertNotIn(word, text, path)
+
+    def test_status_includes_multi_season_backtest(self):
+        metrics = self.client.get("/api/nfl/status").json()["metrics"]
+        self.assertIn("backtest", metrics)
+        self.assertIn("per_season", metrics["backtest"])
 
     def test_train_requires_admin_token(self):
         denied = self.client.post("/api/nfl/train")

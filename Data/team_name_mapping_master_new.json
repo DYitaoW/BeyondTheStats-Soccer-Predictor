@@ -527,7 +527,8 @@
     "Vermelles": "",
     "Vitre": "",
     "Saint-Pierre Milizac": "",
-    "Nîmes Olympique": "Nimes"
+    "Nîmes Olympique": "Nimes",
+    "Nancy Lorraine": "Nancy"
   },
   "United States/MLS": {
     "TBD Away": "",
@@ -696,7 +697,8 @@
     "Vermelles": "",
     "Vitre": "",
     "Saint-Pierre Milizac": "",
-    "Nîmes Olympique": "Nimes"
+    "Nîmes Olympique": "Nimes",
+    "Nancy Lorraine": "Nancy"
   },
   "Spain/La Liga 2": {
     "Celta B": "Celta B",
@@ -1224,7 +1226,9 @@
     "Tarancón": "",
     "Calvo Sotelo Puertollano": "",
     "CS Puertollano": "",
-    "Racing de Santander": "Santander"
+    "Racing de Santander": "Santander",
+    "Athletic Bilbao": "",
+    "Deportivo de A Coruña": ""
   },
   "France/Coupe de France": {
     "Dijon": "Dijon",
@@ -1394,7 +1398,12 @@
     "Pays Neslois": "",
     "Riom": "",
     "Club Franciscain": "",
-    "Nîmes Olympique": "Nimes"
+    "Nîmes Olympique": "Nimes",
+    "TBD Home": "",
+    "Cannes": "",
+    "Linas-Montlhéry": "",
+    "Nancy Lorraine": "Nancy",
+    "Saint-Ouen-l'Aumône": ""
   },
   "Italy/Coppa Italia": {
     "Internazionale": "Inter",
@@ -1524,7 +1533,12 @@
     "Rennes": "Rennes",
     "Bodø/Glimt": "Bodo/Glimt",
     "LASK": "LASK",
-    "Mjällby": "Mjallby"
+    "Mjällby": "Mjallby",
+    "Sabah Baku": "",
+    "Universitatea Craiova": "",
+    "Monaco": "Monaco",
+    "Lillestrøm": "Lille",
+    "Bournemouth": "Bournemouth"
   },
   "Europe/Champions League": {
     "AS Roma": "Roma",
@@ -1630,7 +1644,12 @@
     "Rennes": "Rennes",
     "Bodø/Glimt": "Bodo/Glimt",
     "LASK": "LASK",
-    "Mjällby": "Mjallby"
+    "Mjällby": "Mjallby",
+    "Sabah Baku": "",
+    "Universitatea Craiova": "",
+    "Monaco": "Monaco",
+    "Lillestrøm": "Lille",
+    "Bournemouth": "Bournemouth"
   },
   "Europe/Europa League": {
     "RB Salzburg": "Salzburg",
@@ -1734,7 +1753,12 @@
     "Rennes": "Rennes",
     "Bodø/Glimt": "Bodo/Glimt",
     "LASK": "LASK",
-    "Mjällby": "Mjallby"
+    "Mjällby": "Mjallby",
+    "Sabah Baku": "",
+    "Universitatea Craiova": "",
+    "Monaco": "Monaco",
+    "Lillestrøm": "Lille",
+    "Bournemouth": "Bournemouth"
   },
   "Europe/Conference League": {
     "Arsenal": "Arsenal",
@@ -1825,7 +1849,12 @@
     "Rennes": "Rennes",
     "Bodø/Glimt": "Bodo/Glimt",
     "LASK": "LASK",
-    "Mjällby": "Mjallby"
+    "Mjällby": "Mjallby",
+    "Sabah Baku": "",
+    "Universitatea Craiova": "",
+    "Monaco": "Monaco",
+    "Lillestrøm": "Lille",
+    "Bournemouth": "Bournemouth"
   },
   "International/World Cup": {
     "Arsenal": "Arsenal",
@@ -1916,7 +1945,12 @@
     "Rennes": "Rennes",
     "Bodø/Glimt": "Bodo/Glimt",
     "LASK": "LASK",
-    "Mjällby": "Mjallby"
+    "Mjällby": "Mjallby",
+    "Sabah Baku": "",
+    "Universitatea Craiova": "",
+    "Monaco": "Monaco",
+    "Lillestrøm": "Lille",
+    "Bournemouth": "Bournemouth"
   },
   "International/Friendly": {
     "Arsenal": "Arsenal",
@@ -2007,7 +2041,12 @@
     "Rennes": "Rennes",
     "Bodø/Glimt": "Bodo/Glimt",
     "LASK": "LASK",
-    "Mjällby": "Mjallby"
+    "Mjällby": "Mjallby",
+    "Sabah Baku": "",
+    "Universitatea Craiova": "",
+    "Monaco": "Monaco",
+    "Lillestrøm": "Lille",
+    "Bournemouth": "Bournemouth"
   },
   "Club Friendlies": {},
   "Denmark/Danish Superliga": {},
@@ -2130,6 +2169,11 @@
     "AGF": "",
     "Sparta Prague": "",
     "Torreense": "",
-    "Viktoria Plzen": ""
+    "Viktoria Plzen": "",
+    "Sabah Baku": "",
+    "Universitatea Craiova": "",
+    "Monaco": "Monaco",
+    "Lillestrøm": "Lille",
+    "Bournemouth": "Bournemouth"
   }
 }

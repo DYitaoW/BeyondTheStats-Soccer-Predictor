@@ -21,6 +21,7 @@ NFL_ENDPOINTS = (
     "GET /api/nfl/status",
     "GET /api/nfl/matchup?team_a=BUF&team_b=MIA",
     "GET /api/nfl/team?team=BUF",
+    "GET /api/nfl/players?team_a=BUF&team_b=MIA",
     "GET /api/nfl/tables",
     "GET /api/nfl/pipeline",
     "POST /api/nfl/refresh",
@@ -73,6 +74,24 @@ def api_nfl_team():
         return jsonify({"ok": False, "error": "team is required"}), 400
     try:
         return jsonify(_nfl().team_report(team))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@nfl_bp.get("/api/nfl/players")
+def api_nfl_players():
+    """Projected stat lines for each team's quarterback and top skill players."""
+    team_a = (request.args.get("team_a") or request.args.get("team") or "").strip()
+    team_b = (request.args.get("team_b") or "").strip() or None
+    home = (request.args.get("home") or "").strip() or None
+    if not team_a:
+        return jsonify({"ok": False, "error": "team or team_a is required"}), 400
+    try:
+        return jsonify(_nfl().player_projections(team_a, team_b, home=home))
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "NFL player model is not trained yet. POST /api/nfl/train first."}), 409
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:

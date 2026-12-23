@@ -19,6 +19,13 @@ INJURY_URL = (
     "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_{season}.csv"
 )
 
+ROSTER_URL = (
+    "https://github.com/nflverse/nflverse-data/releases/download/weekly_rosters/roster_weekly_{season}.csv"
+)
+# Weekly rosters before 2016 are incomplete and list many players as on reserve
+# in weeks they played, so they are not loaded.
+ROSTER_FIRST_SEASON = 2016
+
 _USER_AGENT = "BeyondTheStats-NFL/1.0"
 
 

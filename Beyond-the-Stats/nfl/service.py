@@ -5,9 +5,9 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from nfl import ingest, model, store
+from nfl import ingest, model, players, store
 from nfl.odds import odds_from_probability
-from nfl.paths import nfl_model_file, nfl_store_file
+from nfl.paths import nfl_model_file, nfl_player_model_file, nfl_store_file
 from nfl.season import build_tables
 from nfl.teams import resolve_team
 
@@ -19,13 +19,23 @@ def clear_table_cache() -> None:
     _TABLE_CACHE.clear()
 
 
-def train_on_demand(*, force: bool = True, refresh: bool = True) -> dict:
-    """Refresh nflverse files when needed, then train the NFL model."""
+def train_on_demand(*, force: bool = True, refresh: bool = True, public: bool = True) -> dict:
+    """Refresh nflverse files when needed, then train the NFL model.
+
+    ``public`` drops market comparisons from the metrics, for API output.
+    """
     with _LOCK:
         ingest_result = None
         if refresh:
             ingest_result = ingest.ensure_historical_data()
         trained = model.train_model(force=force)
+        if public:
+            trained = dict(trained, metrics=model.public_metrics(trained.get("metrics")))
+        try:
+            player_result = players.train_player_model(force=force)
+            player_result = dict(player_result, metrics=players.public_player_metrics(player_result.get("metrics")))
+        except Exception as exc:  # the game model stays usable when player projections fail
+            player_result = {"action": "failed", "error": str(exc)}
         clear_table_cache()
         return {
             "ok": True,
@@ -37,6 +47,7 @@ def train_on_demand(*, force: bool = True, refresh: bool = True) -> dict:
                 "counts": ingest_result.get("counts"),
             },
             "train": trained,
+            "players": player_result,
         }
 
 
@@ -65,9 +76,64 @@ def nfl_status() -> dict:
         import joblib
 
         bundle = joblib.load(model_path)
-        payload["metrics"] = bundle.get("metrics")
+        payload["metrics"] = model.public_metrics(bundle.get("metrics"))
         payload["trained_at_utc"] = bundle.get("trained_at_utc")
+    player_path = nfl_player_model_file()
+    payload["player_model_ready"] = player_path.is_file()
+    if player_path.is_file():
+        import joblib
+
+        try:
+            player_bundle = joblib.load(player_path)
+            payload["player_metrics"] = players.public_player_metrics(player_bundle.get("metrics"))
+        except Exception as exc:
+            payload["player_metrics"] = {"error": str(exc)}
     return payload
+
+
+def player_projections(team_a: str, team_b: Optional[str] = None, *, home: Optional[str] = None) -> dict:
+    """Projected stat lines for both teams in a matchup, or for one team's next game."""
+    first = resolve_team(team_a)
+    context = model.load_context()
+    if team_b:
+        second = resolve_team(team_b)
+        if first == second:
+            raise ValueError("Choose two different teams")
+        home_team, away_team, scheduled = _resolve_home_away(first, second, home)
+    else:
+        scheduled = _next_game(context, first)
+        if scheduled is None:
+            raise ValueError(f"{first} has no upcoming game this season. Pass team_b to project a matchup.")
+        home_team, away_team = scheduled["home_team"], scheduled["away_team"]
+    season = (scheduled or {}).get("season") or ingest.current_nfl_season()
+    game = model.matchup_game(context, home_team, away_team, scheduled, season)
+    projected = players.project_game(game)
+    return {
+        "ok": True,
+        "home_team": home_team,
+        "away_team": away_team,
+        "season": game.get("season"),
+        "week": game.get("week"),
+        "gameday": game.get("gameday"),
+        "home": projected["home"]["players"],
+        "away": projected["away"]["players"],
+    }
+
+
+def _next_game(context: dict, team: str) -> Optional[dict]:
+    season = ingest.current_nfl_season()
+    upcoming = [
+        game
+        for game in context["games"]
+        if int(game.get("season") or 0) == season
+        and team in (game.get("home_team"), game.get("away_team"))
+        and (game.get("home_score") is None or game.get("away_score") is None)
+    ]
+    upcoming.sort(key=lambda game: (str(game.get("gameday") or ""), int(game.get("week") or 0)))
+    if not upcoming:
+        return None
+    game = upcoming[0]
+    return {key: game.get(key) for key in ("game_id", "season", "week", "gameday", "home_team", "away_team", "home_score", "away_score")}
 
 
 def matchup_odds(team_a: str, team_b: str, *, home: Optional[str] = None) -> dict:
@@ -89,6 +155,8 @@ def matchup_odds(team_a: str, team_b: str, *, home: Optional[str] = None) -> dic
         "away_qb": prediction.get("away_qb"),
         "home_profile": prediction.get("home_profile"),
         "away_profile": prediction.get("away_profile"),
+        "home_skill_out": prediction.get("home_skill_out") or [],
+        "away_skill_out": prediction.get("away_skill_out") or [],
         "season_decay": prediction.get("season_decay"),
     }
 
@@ -96,15 +164,12 @@ def matchup_odds(team_a: str, team_b: str, *, home: Optional[str] = None) -> dic
 def team_report(team: str) -> dict:
     abbr = resolve_team(team)
     season = ingest.current_nfl_season()
+    context = model.load_context()
     conn = store.connect()
     try:
-        games = store.load_games(conn)
-        team_weeks = store.load_team_week_index(conn)
-        qb_weeks = store.load_qb_week_index(conn)
-        injuries = store.load_injury_index(conn)
         latest = conn.execute(
             """
-            SELECT season, week, home_team, away_team, home_qb_id, away_qb_id,
+            SELECT game_id, season, week, home_team, away_team, home_qb_id, away_qb_id,
                    home_qb_name, away_qb_name, home_score, away_score
             FROM nfl_games
             WHERE season = ? AND (home_team = ? OR away_team = ?)
@@ -122,40 +187,40 @@ def team_report(team: str) -> dict:
     side = "home" if game.get("home_team") == abbr else "away"
     opponent = game.get("away_team") if side == "home" else game.get("home_team")
     snapshot = features_for_team(
-        games,
-        team_weeks,
-        qb_weeks,
-        injuries,
+        context,
         team=abbr,
         opponent=opponent or abbr,
         game=game,
         side=side,
+        season=season,
     )
     return {"ok": True, "season": season, **snapshot}
 
 
-def features_for_team(games, team_weeks, qb_weeks, injuries, *, team, opponent, game, side) -> dict:
+def features_for_team(context: dict, *, team, opponent, game, side, season) -> dict:
     from nfl.features import features_for_matchup
 
     home = team if side == "home" else opponent
     away = opponent if side == "home" else team
     row = features_for_matchup(
-        games,
-        team_weeks,
+        context["games"],
+        context["team_weeks"],
         home_team=home,
         away_team=away,
-        qb_weeks=qb_weeks,
-        injuries=injuries,
+        qb_weeks=context["qb_weeks"],
+        injuries=context["injuries"],
         home_qb_id=str(game.get("home_qb_id") or ""),
         away_qb_id=str(game.get("away_qb_id") or ""),
         home_qb_name=str(game.get("home_qb_name") or ""),
         away_qb_name=str(game.get("away_qb_name") or ""),
-        season=game.get("season") or None,
+        season=game.get("season") or season,
         week=game.get("week"),
+        state=context["state"],
     )
     profile = row["home_profile"] if side == "home" else row["away_profile"]
-    qb = row["home_qb"] if side == "home" else row["away_qb"]
-    return {"team": team, "profile": profile, "qb": qb, "next_game": game or None}
+    qb = model._public_qb(row["home_qb"] if side == "home" else row["away_qb"])
+    skill_out = row.get("home_skill_out" if side == "home" else "away_skill_out") or []
+    return {"team": team, "profile": profile, "qb": qb, "skill_out": skill_out, "next_game": game or None}
 
 
 def season_tables(*, runs: int = 1500, force: bool = False) -> dict:

@@ -96,6 +96,8 @@ class NflHistoryTests(unittest.TestCase):
         self.assertEqual(first["counts"]["nfl_games"], 4)
         self.assertEqual(first["counts"]["nfl_player_week"], 2)
         self.assertEqual(first["counts"]["nfl_injuries"], 1)
+        # Only skill positions are kept from the weekly roster, under current team codes.
+        self.assertEqual(first["counts"]["nfl_rosters"], 2)
         first_calls = calls["n"]
         self.assertGreater(first_calls, 0)
 
@@ -108,7 +110,7 @@ class NflHistoryTests(unittest.TestCase):
         self.assertEqual(calls["n"], first_calls)
         self.assertEqual(
             sorted(second["skipped"]),
-            ["injuries_2024", "player_week_2024", "schedules", "team_week_2024"],
+            ["injuries_2024", "player_week_2024", "roster_2024", "schedules", "team_week_2024"],
         )
 
         self._seed_sources(include_future_score=True)
@@ -258,9 +260,11 @@ class NflHistoryTests(unittest.TestCase):
         }
         rows = features.build_training_rows(games, team_weeks, qb_weeks, {})
         self.assertEqual(len(rows), 1)
-        # BUF is starting a backup, NYJ is starting its usual quarterback.
-        self.assertLess(rows[0]["features"]["backup_qb_diff"], 0)
-        self.assertIn("off_rank_diff", rows[0]["features"])
+        # BUF is starting a backup, NYJ is starting its usual quarterback, so
+        # the home side's drop from its usual starter is larger.
+        self.assertLess(rows[0]["features"]["qb_drop_diff"], 0)
+        self.assertLess(rows[0]["features"]["qb_value_diff"], 0)
+        self.assertIn("elo_diff", rows[0]["features"])
 
     def test_simple_model_trains_from_stored_games(self):
         conn = store.connect(self.db)
@@ -328,6 +332,8 @@ class NflHistoryTests(unittest.TestCase):
             return "player_week_2024.csv"
         if "injuries_2024" in url:
             return "injuries_2024.csv"
+        if "roster_weekly_2024" in url:
+            return "roster_weekly_2024.csv"
         raise AssertionError(url)
 
     def _seed_sources(self, *, include_future_score: bool) -> None:
@@ -448,6 +454,14 @@ class NflHistoryTests(unittest.TestCase):
                     "report_status": "Questionable",
                     "practice_status": "Limited Participation in Practice",
                 }
+            ],
+        )
+        _write_csv(
+            self.sources / "roster_weekly_2024.csv",
+            [
+                {"season": "2024", "week": "2", "team": "BUF", "position": "QB", "gsis_id": "00-0034857", "status": "ACT", "full_name": "Josh Allen"},
+                {"season": "2024", "week": "2", "team": "OAK", "position": "WR", "gsis_id": "wr-1", "status": "RES", "full_name": "Old Code WR"},
+                {"season": "2024", "week": "2", "team": "BUF", "position": "LB", "gsis_id": "lb-1", "status": "ACT", "full_name": "Not Skill"},
             ],
         )
         _write_csv(
