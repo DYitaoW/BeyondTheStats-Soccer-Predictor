@@ -5,7 +5,7 @@ The persistent backend posts lifecycle events (start, stop, daily refresh)
 when Discord credentials are set. This process is the interactive half:
 
 - Answers ``!bts ping``, ``!bts status``, and ``!bts help`` in the configured
-  channel (or a DM from ``DISCORD_OPS_USER_ID``).
+  channel. A DM reply is sent only when ``DISCORD_OPS_USER_ID`` asks in a DM.
 - Admin commands (``restart``, ``refresh``, ``retrain``, ``pipeline``, ``logs``)
   run only for ``DISCORD_OPS_USER_ID``.
 - Polls ``/api/health`` and posts when the API goes down or comes back.
@@ -520,7 +520,7 @@ def _watch_loop(api_base: str, interval_s: float, stop: threading.Event) -> None
 
 def run_poll_only(api_base: str, interval_s: float) -> int:
     if not discord_ops_configured():
-        LOG.error("Discord ops is not configured. Set DISCORD_WEBHOOK_URL or DISCORD_BOT_TOKEN + DISCORD_CHANNEL_ID.")
+        LOG.error("Discord ops is not configured. Set DISCORD_WEBHOOK_URL or DISCORD_BOT_TOKEN + DISCORD_CHANNEL_ID for server posts.")
         return 2
     stop = threading.Event()
     notify_ops_event(

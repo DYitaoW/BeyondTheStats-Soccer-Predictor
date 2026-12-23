@@ -46,7 +46,8 @@ so it can poll `/api/health`.
 ```bash
 DISCORD_BOT_TOKEN=...
 DISCORD_CHANNEL_ID=...
-# Optional: also DM this user id
+# Required for admin commands. The bot replies in a DM only when this user asks there.
+# Automatic lifecycle posts go to DISCORD_CHANNEL_ID or DISCORD_WEBHOOK_URL.
 # DISCORD_OPS_USER_ID=...
 BTS_API_BASE=http://127.0.0.1:8000
 ```
@@ -104,8 +105,9 @@ cd Beyond-the-Stats
 Start the backend with `python3 startbts`. That command restarts the Discord bot from the launchd install, reloads the backend, waits until `/api/health` and `/api/nfl/status` answer, and queues the NFL refresh. It also waits for the slash-command sync and prints the result. The log should include `/bts nfl`. A backend restart also restarts the bot when the script hash no longer matches the process that is already running. The bot syncs those commands to the ops server and clears the global command list, so Discord shows one `/bts` menu.
 
 The prefix is `DISCORD_COMMAND_PREFIX` (default `!bts`). Public commands are
-accepted in `DISCORD_CHANNEL_ID`, and in a DM from `DISCORD_OPS_USER_ID`.
-Admin commands run only when the author id matches `DISCORD_OPS_USER_ID`.
+accepted in `DISCORD_CHANNEL_ID`. A DM from `DISCORD_OPS_USER_ID` is answered
+in that DM. Automatic start, stop, refresh, and health posts go to the server
+channel or webhook. Admin commands run only when the author id matches `DISCORD_OPS_USER_ID`.
 Set that id in `.env` (Developer Mode → right-click your name → Copy User ID).
 Refresh and retrain also need `MUTATION_API_TOKEN`.
 

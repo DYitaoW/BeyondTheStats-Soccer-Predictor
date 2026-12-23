@@ -253,6 +253,40 @@ class DiscordOpsDeliveryTests(unittest.TestCase):
         self.assertIn("/channels/1234567890/messages", args[1])
         self.assertEqual(kwargs["headers"]["Authorization"], "Bot bot-token-value")
 
+    def test_automatic_posts_go_to_the_server_channel(self):
+        env = {
+            "DISCORD_OPS_ENABLED": "1",
+            "DISCORD_BOT_TOKEN": "bot-token-value",
+            "DISCORD_CHANNEL_ID": "1234567890",
+            "DISCORD_OPS_USER_ID": "222",
+            "BTS_DISCORD_OPS_ALLOW_IN_TESTS": "1",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("DISCORD_WEBHOOK_URL", None)
+            self.assertEqual(discord_ops._destinations(), [("channel", "1234567890")])
+            with mock.patch.object(discord_ops, "_http_json", return_value=(200, {"id": "1"})) as http:
+                ok = discord_ops.notify_ops_event("backend_started", "Backend started", wait=True)
+        self.assertTrue(ok)
+        urls = [call.args[1] for call in http.call_args_list]
+        self.assertEqual(urls, ["https://discord.com/api/v10/channels/1234567890/messages"])
+        self.assertFalse(any("/users/@me/channels" in url for url in urls))
+
+    def test_ops_user_id_alone_does_not_configure_automatic_posts(self):
+        env = {
+            "DISCORD_OPS_ENABLED": "1",
+            "DISCORD_BOT_TOKEN": "bot-token-value",
+            "DISCORD_OPS_USER_ID": "222",
+            "BTS_DISCORD_OPS_ALLOW_IN_TESTS": "1",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("DISCORD_WEBHOOK_URL", None)
+            os.environ.pop("DISCORD_CHANNEL_ID", None)
+            self.assertFalse(discord_ops.discord_ops_configured())
+            with mock.patch.object(discord_ops, "_http_json", return_value=(200, {"id": "1"})) as http:
+                ok = discord_ops.notify_ops_event("backend_started", "Backend started", wait=True)
+        self.assertFalse(ok)
+        http.assert_not_called()
+
 
 class DiscordHealthWatchTests(unittest.TestCase):
     def test_requires_two_failures_then_one_recovery(self):
