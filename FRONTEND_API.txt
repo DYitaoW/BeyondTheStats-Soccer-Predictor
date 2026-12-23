@@ -4,9 +4,11 @@ Use this file when designing or implementing a web, iOS, or widget UI.
 It lists the public queries a frontend should call and the payload shapes
 those queries return, for soccer and for NFL.
 
-Captured against a live local backend on 2026-12-22. Payload keys are the
-source of truth. Sample values can be empty when this environment has no
-settled results yet.
+Captured on 2026-12-22 from the live soccer API and from the merged NFL
+handlers on `main`. Payload keys are the source of truth. Restart the
+backend after a pull so NFL responses include the division tables below.
+The process that was already running still answered the previous NFL shape
+until that restart.
 
 Companion docs:
 
@@ -165,31 +167,59 @@ payloads were about 0.8–1.0 MB in the live capture. Use
 ### `GET /api/startup`
 Alias: `GET /api/bootstrap`
 
-No query parameters. Live size about 4.6 KB.
+No query parameters. Live size about 7.3 KB.
 
 ```json
 {
   "ok": true,
-  "server_time_utc": "2026-12-22T18:44:34.597774+00:00",
+  "server_time_utc": "2026-12-23T00:52:37.362335+00:00",
   "today_date": "2026-12-22",
   "poller": {
     "started": true,
     "thread_alive": true,
-    "last_cycle_utc": "2026-12-22T18:40:56.640675+00:00",
-    "last_cycle_games": 3,
+    "last_cycle_utc": "2026-12-23T00:51:04.803549+00:00",
+    "last_cycle_games": 4,
     "competitions_in_memory": ["Portugal/Liga Portugal", "Club Friendlies"],
-    "total_games_in_memory": 3,
-    "last_polled_utc": "2026-12-22T18:40:56.568501+00:00",
+    "total_games_in_memory": 4,
+    "last_polled_utc": "2026-12-23T00:51:04.782866+00:00",
     "effective_poll_date": "2026-12-22",
     "poll_dates": ["2026-12-22", "2026-12-23"]
   },
   "live_scores": {
-    "total_games": 3,
-    "competitions": {}
+    "total_games": 4,
+    "competitions": {
+      "Portugal/Liga Portugal": {
+        "competition": "Portugal/Liga Portugal",
+        "games": [
+          {
+            "match_id": "401885363",
+            "home_team": "Braga",
+            "away_team": "Académico de Viseu",
+            "home_score": 3,
+            "away_score": 2,
+            "status": "post",
+            "clock": "90'+6'"
+          }
+        ]
+      }
+    }
   },
   "upcoming_today": {
-    "total_games": 0,
-    "games": []
+    "total_games": 1,
+    "games": [
+      {
+        "competition": "Club Friendlies",
+        "home_team": "Tigres UANL",
+        "away_team": "FC Juárez",
+        "sync_key": "2026-12-22|tigresuanl|jurez",
+        "match_id": "401945609",
+        "winner_label": "No prediction",
+        "has_prediction": false,
+        "live_status": "final",
+        "actual_home_goals": 3,
+        "actual_away_goals": 2
+      }
+    ]
   }
 }
 ```
@@ -292,7 +322,7 @@ Default response:
 ```json
 {
   "ok": true,
-  "total": 692,
+  "total": 767,
   "rows": [],
   "stats": {
     "correct_total": 0,
@@ -317,23 +347,48 @@ Default response:
 }
 ```
 
-Default list-row keys from the live capture:
+Compact list-row keys from the live capture:
 
 ```text
 competition, match_date, match_date_iso, match_datetime_et, match_datetime_utc,
 weekday, date_label, time_label,
 home_team, away_team, canonical_home_team, canonical_away_team,
 home_team_full, home_team_full_name, home_team_short, home_team_short_name,
-home_team_abbr, home_team_abbreviation, home_team_id, home_team_logo,
+home_team_abbr, home_team_abbreviation, home_team_id, home_team_logo, home_team_info,
 away_team_full, away_team_full_name, away_team_short, away_team_short_name,
-away_team_abbr, away_team_abbreviation, away_team_id, away_team_logo,
+away_team_abbr, away_team_abbreviation, away_team_id, away_team_logo, away_team_info,
 sync_key, match_id, predicted_result, winner_label,
-prob_home, prob_draw, prob_away, prob_home_text, prob_draw_text, prob_away_text,
-pred_home_goals, pred_away_goals, odds_home, odds_draw, odds_away,
+prob_home, prob_draw, prob_away, pred_home_goals, pred_away_goals,
+odds_home, odds_draw, odds_away,
 actual_home_goals, actual_away_goals, actual_result, is_correct,
-has_prediction, prediction_quality, prediction_note, prediction_key,
-schedule_only, source, live_status, live_updates, live_updates_eligible,
-last_5_home, last_5_away, clean_sheet
+has_prediction, prediction_quality, schedule_only, source,
+live_status, live_clock, live_period, live_updates, live_prediction,
+goalscorers, red_cards, yellow_cards
+```
+
+Sample predicted row. `prob_*` values above 1 are already percents:
+
+```json
+{
+  "competition": "Europe/Champions League",
+  "match_date_iso": "2027-01-19",
+  "time_label": "12:45 PM ET",
+  "home_team": "Bodo/Glimt",
+  "away_team": "Ath Madrid",
+  "home_team_id": "bodo-glimt",
+  "away_team_id": "athletic-madrid",
+  "sync_key": "2027-01-19|bodoglimt|athmadrid",
+  "match_id": null,
+  "predicted_result": "A",
+  "winner_label": "Ath Madrid",
+  "prob_home": 32.732,
+  "prob_draw": 25.184,
+  "prob_away": 42.083,
+  "pred_home_goals": 0,
+  "pred_away_goals": 1,
+  "has_prediction": true,
+  "schedule_only": false
+}
 ```
 
 `?full=1` adds the deeper prediction markets listed in section 8.
@@ -367,23 +422,26 @@ Top-level keys: `ok`, `start_date`, `end_date`, `window_start`, `window_end`,
 {
   "ok": true,
   "count": 10,
-  "total": 672,
-  "generated_at_utc": "2026-12-22T18:44:36Z",
+  "total": 767,
+  "generated_at_utc": "2026-12-23T00:51:53Z",
   "rows": [
     {
-      "competition": "England/Premier League",
-      "match_date": "2026-12-22",
-      "match_datetime_utc": "2026-12-22T20:00:00Z",
-      "home_team": "Arsenal",
-      "away_team": "Chelsea",
-      "predicted_result": "H",
-      "prob_home": 44.0,
-      "prob_draw": 28.5,
-      "prob_away": 27.5
+      "competition": "Europe/Champions League",
+      "match_date": "2027-01-19",
+      "match_datetime_utc": "2027-01-19T12:45:00-0500",
+      "home_team": "Bodo/Glimt",
+      "away_team": "Ath Madrid",
+      "predicted_result": "A",
+      "prob_home": 0.3,
+      "prob_draw": 0.3,
+      "prob_away": 0.4
     }
   ]
 }
 ```
+
+Widget probabilities in this capture are fractions rounded to one decimal.
+`match_datetime_utc` can still carry an Eastern offset.
 
 ---
 
@@ -476,11 +534,30 @@ Momentum objects: `unbeaten_streak`, `win_streak`, `scoring_streak`,
 | `page` | Week pagination, 1 = latest |
 | `limit`, `offset` | Flat pagination |
 
-Empty live response:
+Live response for `date=today&compact=1` returned 5 rows:
 
 ```json
-{ "ok": true, "total": 0, "limit": 1, "offset": 0, "compact": false, "rows": [] }
+{
+  "ok": true,
+  "total": 5,
+  "compact": true,
+  "page": 1,
+  "rows": [
+    {
+      "competition": "Club Friendlies",
+      "home_team": "Tigres UANL",
+      "away_team": "FC Juárez",
+      "actual_home_goals": 3,
+      "actual_away_goals": 2,
+      "actual_result": "H"
+    }
+  ]
+}
 ```
+
+Top-level keys: `ok`, `total`, `rows`, `compact`, `page`, `per_page`,
+`total_pages`, `available_weeks`, `total_weeks`, `week_start`, `week_end`,
+`week_label`.
 
 Settled rows add actual scores and `is_correct` beside the pre-match pick.
 
@@ -854,11 +931,55 @@ expected_ties, projected_wins, projected_losses, projected_ties,
 projected_record, expected_pf, expected_pa, division_pct, playoff_pct,
 bye_pct, wild_card_pct, divisional_pct, conference_game_pct,
 conference_pct, super_bowl_pct, division_position_odds, playoff_seed_odds,
-division_rank, conference_rank, overall_rank
+division_rank, conference_rank, overall_rank,
+current_w, current_l, current_t, current_pct, current_division_rank,
+current_record
 ```
 
 `projected_wins` and `projected_losses` are the simulated season record.
 `current_record` is the club's regular-season record so far.
+
+Sample AFC East payload, trimmed to the division tables:
+
+```json
+{
+  "ok": true,
+  "season": 2026,
+  "simulation_runs": 800,
+  "remaining_games": 48,
+  "real": {
+    "conferences": {
+      "AFC": {
+        "divisions": {
+          "East": [
+            { "team": "BUF", "w": 12, "l": 2, "t": 0, "pct": 0.857, "division_rank": 1, "division_record": "2-2" },
+            { "team": "NE", "w": 8, "l": 6, "t": 0, "pct": 0.571, "division_rank": 2, "division_record": "4-0" },
+            { "team": "NYJ", "w": 5, "l": 9, "t": 0, "division_rank": 3 },
+            { "team": "MIA", "w": 1, "l": 13, "t": 0, "division_rank": 4 }
+          ]
+        }
+      }
+    }
+  },
+  "projected": {
+    "conferences": {
+      "AFC": {
+        "divisions": {
+          "East": [
+            { "team": "BUF", "current_record": "12-2", "projected_record": "14.3-2.7", "division_rank": 1, "bye_pct": 0.785 },
+            { "team": "NE", "current_record": "8-6", "projected_record": "9.7-7.3", "division_rank": 2, "playoff_pct": 0.8037 }
+          ]
+        }
+      }
+    }
+  },
+  "divisions": {
+    "AFC East": [
+      { "team": "BUF", "current_record": "12-2", "projected_record": "14.3-2.7", "division_rank": 1 }
+    ]
+  }
+}
+```
 `bye_pct` is the chance of the first-round playoff bye. The projected
 response also includes `bye_odds`, sorted by that chance.
 
@@ -917,12 +1038,25 @@ Playoff format: 7 seeds per conference, seed 1 bye, wild card 2v7, 3v6, 4v5.
 Most likely bracket from the season simulations.
 
 ```text
-ok, season, simulation_runs, bye_odds, bracket, winners
+ok, season, simulation_runs, bye_odds, bracket, winners,
+real, projected, conferences, divisions
 ```
 
 `bracket.conferences.AFC` and `NFC` list wild-card, bye, divisional, and
 conference games. Each game has `projected_winner` and
 `projected_winner_pct`. `bracket.super_bowl` is the championship game.
+`real` and `conferences` are the regular division tables. `projected`
+includes the projected division tables. `divisions` is keyed like `AFC East`.
+
+Sample winners from this capture:
+
+```json
+{
+  "afc": { "team": "BUF", "name": "Buffalo Bills", "pct": 0.395 },
+  "nfc": { "team": "SF", "name": "San Francisco 49ers", "pct": 0.3237 },
+  "super_bowl": { "team": "BUF", "name": "Buffalo Bills", "pct": 0.22 }
+}
+```
 
 ### `GET /api/nfl/games`
 ### `GET /api/nfl/games?week=16`
@@ -939,26 +1073,94 @@ conference games. Each game has `projected_winner` and
 ok, season, week, date, team, games, count
 ```
 
-Each game has `game_id`, `week`, `gameday`, `gametime`, teams, scores,
-and `status` (`scheduled` or `final`). A scheduled game includes
-`projection.projected_winner`, `home_win_pct`, and `away_win_pct`.
+Each game has `game_id`, `week`, `gameday`, `gametime`, `weekday`, teams,
+names, quarterbacks, scores, and `status` (`scheduled` or `final`).
+
+Sample scheduled game:
+
+```json
+{
+  "game_id": "2026_16_HOU_PHI",
+  "week": 16,
+  "gameday": "2026-12-24",
+  "gametime": "20:15",
+  "weekday": "Thursday",
+  "home_team": "PHI",
+  "away_team": "HOU",
+  "home_name": "Philadelphia Eagles",
+  "away_name": "Houston Texans",
+  "home_qb": "Joe Milton III",
+  "away_qb": "C.J. Stroud",
+  "home_score": null,
+  "away_score": null,
+  "status": "scheduled",
+  "projection": {
+    "home_win_pct": 0.3088,
+    "away_win_pct": 0.6912,
+    "projected_winner": "HOU",
+    "projected_winner_pct": 0.6912,
+    "model_home_win_pct": 0.3241,
+    "home_odds": { "probability": 0.3088, "decimal": 3.238, "american": 224 },
+    "away_odds": { "probability": 0.6912, "decimal": 1.447, "american": -224 },
+    "source": "simulation"
+  }
+}
+```
 
 ### `GET /api/nfl/games/<game_id>`
 
-One game. A scheduled game adds `players.home` and `players.away` with
-the passer, rusher, and top receivers, each with `projected_game` stats:
-`passing_yards`, `passing_tds`, `rushing_yards`, `rushing_tds`,
-`receiving_yards`, `receiving_tds`, `receptions`. A final game includes
-the actual player lines.
+One game. Envelope: `ok`, `season`, `game`. A scheduled game adds
+`players.home` and `players.away` with the passer, rusher, and top
+receivers, each with `projected_game` stats: `passing_yards`,
+`passing_tds`, `rushing_yards`, `rushing_tds`, `receiving_yards`,
+`receiving_tds`, `receptions`. A final game includes the actual player lines.
+
+Sample passer projection:
+
+```json
+{
+  "player_id": "00-0039163",
+  "name": "C.J. Stroud",
+  "team": "HOU",
+  "position": "QB",
+  "games": 14,
+  "projected_game": {
+    "passing_yards": 266.4,
+    "passing_tds": 1.9,
+    "rushing_yards": 14.5,
+    "rushing_tds": 0.1,
+    "receiving_yards": 0.0,
+    "receiving_tds": 0.0,
+    "receptions": 0.0
+  }
+}
+```
 
 ### `GET /api/nfl/players`
 ### `GET /api/nfl/players/projections`
 
 Query `team`, `position`, and `limit` (default 50).
 
+Both return `ok`, `season`, `team`, `position`, `count`, and `players`.
 `/api/nfl/players` returns current-season totals.
 `/api/nfl/players/projections` returns `current`, `per_game`,
 `remaining_games`, and `projected` for the same stats.
+
+Sample projection row:
+
+```json
+{
+  "player_id": "00-0034857",
+  "name": "Josh Allen",
+  "team": "BUF",
+  "position": "QB",
+  "games": 14,
+  "remaining_games": 3,
+  "current": { "passing_yards": 3377.0, "passing_tds": 24.0, "rushing_yards": 499.0, "rushing_tds": 12.0 },
+  "per_game": { "passing_yards": 241.21, "passing_tds": 1.71, "rushing_yards": 35.64, "rushing_tds": 0.86 },
+  "projected": { "passing_yards": 4100.6, "passing_tds": 29.1, "rushing_yards": 605.9, "rushing_tds": 14.6 }
+}
+```
 
 ### `GET /api/nfl/tables`
 
@@ -989,9 +1191,26 @@ next_game, odds, projected
 `projected` has `projected_wins`, `projected_losses`, `projected_record`,
 `bye_pct`, and `division_table` for that club's projected division.
 
+```json
+{
+  "projected_wins": 14.3,
+  "projected_losses": 2.7,
+  "projected_ties": 0.0,
+  "projected_record": "14.3-2.7",
+  "bye_pct": 0.785,
+  "division_table": [
+    { "team": "BUF", "current_record": "12-2", "projected_record": "14.3-2.7", "division_rank": 1 },
+    { "team": "NE", "current_record": "8-6", "projected_record": "9.7-7.3", "division_rank": 2 },
+    { "team": "NYJ", "current_record": "5-9", "projected_record": "6.31-10.69", "division_rank": 3 },
+    { "team": "MIA", "current_record": "1-13", "projected_record": "1.62-15.38", "division_rank": 4 }
+  ]
+}
+```
+
 `sport` is `nfl`. `standing` uses the overall real-table row.
-`division_table` is that club's regular division table. `profile`, `qb`,
-`players`, and `odds` match the standings and playoff shapes above.
+`division_table` is that club's regular division table: BUF 12-2, NE 8-6,
+NYJ 5-9, MIA 1-13 in this capture. `profile`, `qb`, `players`, and `odds`
+match the standings and playoff shapes above.
 
 `recent_games[]`:
 
@@ -1277,13 +1496,15 @@ POST /api/nfl/train
   form table, and weekly movers.
 - Cup pages need rounds / ties, including two-legged aggregates when present.
 - Soccer team pages need overview ratings, season averages, last 5, and next game.
-- NFL team pages need standing, division table, profile ranks, quarterback,
-  player leaders, recent games, next game, and playoff odds. If `sport` is
-  `nfl`, do not render soccer shots, draws, or lineups.
+- NFL team pages need standing, the regular division table, the projected
+  division table, profile ranks, quarterback, player leaders, recent games,
+  next game, and playoff odds. If `sport` is `nfl`, do not render soccer
+  shots, draws, or lineups.
 - NFL standings, projected tables, playoffs, the bracket, games, and
   player projections are separate queries.
-- Projected NFL tables show `projected_wins`, `projected_losses`, and
-  `bye_pct`. Game screens use `/api/nfl/games` by week or date.
+- Projected NFL screens show the regular division tables from `real` and
+  the projected division tables, with `current_record`, `projected_record`,
+  and `bye_pct`. Game screens use `/api/nfl/games` by week or date.
 - NFL percentages are fractions from 0 to 1. Group real and projected
   tables by division, conference, and overall.
 - Read an NFL club's next game from the NFL team page.
@@ -1291,8 +1512,8 @@ POST /api/nfl/train
 - Keep women's and men's clubs separate.
 - Format percents only after checking whether the number is already scaled.
 - Convert UTC timestamps to the user's zone for display. Card dates are ET.
-- Handle empty arrays. This capture had upcoming fixtures and live games,
-  but no past-games rows and a null last refresh.
+- Handle empty arrays. This capture had live games, one upcoming fixture
+  for today, 5 settled past-game rows, and a null last refresh.
 
 ---
 
@@ -1383,10 +1604,25 @@ interface NflTeamPage {
   division: string;
   standing: NflStandingRow;
   division_table: NflStandingRow[];
+  projected: {
+    projected_wins: number;
+    projected_losses: number;
+    projected_record: string;
+    bye_pct: number;
+    division_table: Array<Record<string, unknown>>;
+  } | null;
   recent_games: Array<Record<string, unknown>>;
   upcoming_games: Array<Record<string, unknown>>;
   next_game: Record<string, unknown> | null;
   odds: Record<string, unknown> | null;
+}
+
+interface NflProjectedTables {
+  ok: boolean;
+  season: number;
+  real: { conferences: Record<string, { divisions: Record<string, NflStandingRow[]> }> };
+  projected: { conferences: Record<string, { divisions: Record<string, Record<string, unknown>[]> }>; divisions: Record<string, unknown[]> };
+  divisions: Record<string, unknown[]>;
 }
 ```
 
