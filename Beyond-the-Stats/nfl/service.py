@@ -194,6 +194,7 @@ def team_page(team: str) -> dict:
                 "projected_ties": projected_row.get("projected_ties", projected_row.get("expected_ties")),
                 "projected_record": projected_row.get("projected_record"),
                 "bye_pct": projected_row.get("bye_pct"),
+                "division_table": _division_rows(tables.get("projected"), info["conference"], info["division"]),
             }
     except Exception:
         odds = None
@@ -301,13 +302,18 @@ def real_standings() -> dict:
 
 
 def projected_tables(*, runs: int | None = None) -> dict:
-    tables = season_tables(runs=runs)
+    tables = _with_division_tables(season_tables(runs=runs))
+    projected = tables.get("projected") or {}
     return {
         "ok": True,
         "season": tables.get("season"),
         "simulation_runs": tables.get("simulation_runs"),
         "remaining_games": tables.get("remaining_games"),
-        "projected": _with_projected_records(tables.get("projected")),
+        "real": tables.get("real"),
+        "projected": projected,
+        "conferences": projected.get("conferences"),
+        "overall": projected.get("overall"),
+        "divisions": projected.get("divisions"),
         "odds": tables.get("odds"),
         "bye_odds": ((tables.get("playoffs") or {}).get("bye_odds") or []),
         "note": tables.get("note"),
@@ -315,12 +321,18 @@ def projected_tables(*, runs: int | None = None) -> dict:
 
 
 def playoff_board(*, runs: int | None = None) -> dict:
-    tables = season_tables(runs=runs)
+    tables = _with_division_tables(season_tables(runs=runs))
+    projected = tables.get("projected") or {}
+    real = tables.get("real") or {}
     return {
         "ok": True,
         "season": tables.get("season"),
         "simulation_runs": tables.get("simulation_runs"),
         "remaining_games": tables.get("remaining_games"),
+        "real": real,
+        "projected": projected,
+        "conferences": real.get("conferences"),
+        "divisions": real.get("divisions") or _division_index(real),
         "playoffs": tables.get("playoffs"),
         "playoff_odds": tables.get("playoff_odds"),
         "playoff_picture": tables.get("playoff_picture"),
@@ -499,6 +511,7 @@ def season_tables(*, runs: int | None = 1500, force: bool = False) -> dict:
         finally:
             conn.close()
         if stored is not None:
+            stored = _with_division_tables(stored)
             _TABLE_CACHE.clear()
             _TABLE_CACHE[key] = stored
             return stored
@@ -516,8 +529,8 @@ def season_tables(*, runs: int | None = 1500, force: bool = False) -> dict:
             if stale is not None:
                 # Do not cache this under the new fingerprint. The pipeline
                 # writes the matching snapshot in another process.
-                return stale
-    payload = build_tables(runs=requested_runs or 400)
+                return _with_division_tables(stale)
+    payload = _with_division_tables(build_tables(runs=requested_runs or 400))
     conn = store.connect()
     try:
         store.save_table_snapshot(
@@ -535,22 +548,80 @@ def season_tables(*, runs: int | None = 1500, force: bool = False) -> dict:
     return payload
 
 
-def _with_projected_records(projected: dict | None) -> dict:
+def _with_division_tables(payload: dict | None) -> dict:
+    """Attach regular and projected division tables to a season snapshot."""
+    tables = dict(payload or {})
+    real = dict(tables.get("real") or {})
+    if real:
+        real["divisions"] = _division_index(real)
+        tables["real"] = real
+    projected = _with_projected_records(tables.get("projected"), real)
+    tables["projected"] = projected
+    if tables.get("odds"):
+        odds = dict(tables.get("odds") or {})
+        odds["overall"] = projected.get("overall") or odds.get("overall")
+        odds["conferences"] = {
+            conference: ((projected.get("conferences") or {}).get(conference) or {}).get("table") or []
+            for conference in (projected.get("conferences") or {})
+        }
+        odds["divisions"] = projected.get("divisions") or odds.get("divisions")
+        tables["odds"] = odds
+    return tables
+
+
+def _division_index(block: dict | None) -> dict:
+    divisions = {}
+    for conference, conference_block in ((block or {}).get("conferences") or {}).items():
+        for division, rows in ((conference_block or {}).get("divisions") or {}).items():
+            divisions[f"{conference} {division}"] = rows
+    return divisions
+
+
+def _division_rows(block: dict | None, conference: str, division: str) -> list:
+    grouped = ((block or {}).get("conferences") or {}).get(conference) or {}
+    return list((grouped.get("divisions") or {}).get(division) or [])
+
+
+def _with_projected_records(projected: dict | None, real: dict | None = None) -> dict:
     payload = dict(projected or {})
-    overall = []
-    for row in payload.get("overall") or []:
-        item = dict(row)
-        if "projected_wins" not in item and "expected_wins" in item:
-            item["projected_wins"] = item.get("expected_wins")
-            item["projected_losses"] = item.get("expected_losses")
-            item["projected_ties"] = item.get("expected_ties")
-            ties = item.get("projected_ties") or 0
-            wins = item.get("projected_wins")
-            losses = item.get("projected_losses")
-            item["projected_record"] = f"{wins}-{losses}-{ties}" if ties else f"{wins}-{losses}"
-        overall.append(item)
-    payload["overall"] = overall
+    current = {row.get("team"): row for row in (real or {}).get("overall") or [] if row.get("team")}
+    conferences = {}
+    for conference, block in (payload.get("conferences") or {}).items():
+        divisions = {}
+        for division, rows in ((block or {}).get("divisions") or {}).items():
+            divisions[division] = [_projected_record_row(row, current.get(row.get("team"))) for row in rows or []]
+        table = [_projected_record_row(row, current.get(row.get("team"))) for row in (block or {}).get("table") or []]
+        conferences[conference] = {"divisions": divisions, "table": table}
+    payload["conferences"] = conferences
+    payload["overall"] = [_projected_record_row(row, current.get(row.get("team"))) for row in payload.get("overall") or []]
+    payload["divisions"] = _division_index(payload)
     return payload
+
+
+def _projected_record_row(row: dict, current: dict | None) -> dict:
+    item = dict(row or {})
+    if "projected_wins" not in item and "expected_wins" in item:
+        item["projected_wins"] = item.get("expected_wins")
+        item["projected_losses"] = item.get("expected_losses")
+        item["projected_ties"] = item.get("expected_ties")
+    if "projected_record" not in item and item.get("projected_wins") is not None:
+        ties = item.get("projected_ties") or 0
+        wins = item.get("projected_wins")
+        losses = item.get("projected_losses")
+        item["projected_record"] = f"{wins}-{losses}-{ties}" if ties else f"{wins}-{losses}"
+    standing = current or {}
+    if standing:
+        item["current_w"] = standing.get("w")
+        item["current_l"] = standing.get("l")
+        item["current_t"] = standing.get("t")
+        item["current_pct"] = standing.get("pct")
+        item["current_division_rank"] = standing.get("division_rank")
+        ties = standing.get("t") or 0
+        wins = standing.get("w")
+        losses = standing.get("l")
+        if wins is not None and losses is not None:
+            item["current_record"] = f"{wins}-{losses}-{ties}" if ties else f"{wins}-{losses}"
+    return item
 
 
 def _utc_now() -> str:
