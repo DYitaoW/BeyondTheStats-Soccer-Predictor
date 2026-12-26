@@ -73,8 +73,11 @@ from predictions import (
     get_context,
     get_last_pipeline_run,
     pm_extra,
+    pm_for_mode,
     pm_global,
     pm_mls,
+    pm_womens,
+    resolve_prediction_mode,
 )
 from routes.helpers import (
     _ALL_UPCOMING_SOURCES,
@@ -867,9 +870,8 @@ def _load_team_upcoming_games(team_name: str, mode: str = "global") -> list[dict
 
 def _resolve_team_api_payload(team_input: str, mode: str):
     """Build the single-team API payload used by ``/api/team``."""
-    mode = (mode or "global").strip().lower()
-    if mode not in {"global", "mls", "extra"}:
-        mode = "global"
+    # Women's teams always resolve to the women's mode (own form / H2H files).
+    mode = resolve_prediction_mode(mode, team_input)
 
     team = _team_name_for_db(team_input)
     t_info = resolve_team_info(team_input)
@@ -884,12 +886,7 @@ def _resolve_team_api_payload(team_input: str, mode: str):
             if now - cached_ts < _TEAM_PAYLOAD_CACHE_TTL:
                 return cached_payload
 
-    if mode == "mls":
-        pm_mod = pm_mls
-    elif mode == "extra":
-        pm_mod = pm_extra
-    else:
-        pm_mod = pm_global
+    pm_mod = pm_for_mode(mode)
 
     head_to_head, current_form = _load_h2h_and_form(pm_mod)
     form_teams = current_form.get("teams", {}) if isinstance(current_form, dict) else {}
@@ -1019,7 +1016,7 @@ def _build_home_league_sidebar_entries() -> list[dict]:
 def api_teams():
     """Return selectable teams for the requested prediction mode."""
     mode = str(request.args.get("mode", "global")).strip().lower()
-    if mode not in {"global", "mls", "extra"}:
+    if mode not in {"global", "mls", "extra", "womens"}:
         mode = "global"
 
     def _safe_teams(raw_teams):
@@ -1042,6 +1039,8 @@ def api_teams():
                 teams = _load_teams_from_team_data(pm_mls)
             elif mode == "extra":
                 teams = _load_teams_from_team_data(pm_extra)
+            elif mode == "womens":
+                teams = _load_teams_from_team_data(pm_womens)
     
 
                 teams = _load_teams_from_team_data(pm_global)
@@ -1733,13 +1732,16 @@ def api_home_upcoming():
 @predictions_bp.get("/api/accuracy")
 @_cached_response(ttl=config.CACHE_TTL_LONG)
 def api_accuracy():
-    """Probabilistic accuracy of settled predictions.
+    """Probabilistic accuracy of settled predictions (iOS Prediction Accuracy contract).
 
     Query: ``window`` = ``30d`` (default) | ``90d`` | ``season``;
-    ``competition`` (substring); ``min_games`` (per-competition rows).
-    Returns overall + per-competition hit rate, Brier, log loss, RPS, skill vs
-    a uniform guess, predicted vs actual draw rate, favourite-probability
-    calibration buckets and the daily snapshot history.
+    ``competition`` (exact name, else the part after ``/``, else substring);
+    ``min_games`` (per-competition rows, default 1); ``sort`` = ``settled``
+    (default) | ``hit_rate`` | ``skill`` | ``competition``; ``locked_only=1``
+    grades only picks with a stored pre-kickoff snapshot. Returns top-level
+    totals (settled, correct, pending, hit_rate, brier, log_loss, rps, skill,
+    trend_delta_pct, ...) and one row per competition (is_cup, pick-type hit
+    rates, recent_form, ...) plus calibration buckets and snapshot history.
     """
     import accuracy_metrics
 
@@ -1747,7 +1749,10 @@ def api_accuracy():
     competition = str(request.args.get("competition", "")).strip()
     raw_min = str(request.args.get("min_games", "1")).strip()
     min_games = int(raw_min) if raw_min.isdigit() else 1
-    return jsonify(accuracy_metrics.build_accuracy_payload(window, competition, min_games))
+    sort = str(request.args.get("sort", "settled")).strip().lower() or "settled"
+    locked_only = str(request.args.get("locked_only", "")).strip().lower() in {"1", "true", "yes"}
+    return jsonify(accuracy_metrics.build_accuracy_payload(
+        window, competition, min_games, sort=sort, locked_only=locked_only))
 
 
 @predictions_bp.get("/api/past-games")
@@ -2044,6 +2049,34 @@ def api_past_games():
     })
 
 
+def _mixes_mens_and_womens(team_a: str, team_b: str) -> bool:
+    """True when one side is a women's team and the other is not."""
+    from predictions import is_womens_team
+
+    return bool(team_a and team_b) and is_womens_team(team_a) != is_womens_team(team_b)
+
+
+@predictions_bp.post("/api/predict/womens")
+def api_predict_womens():
+    """Predict a single NWSL / WSL matchup (women's model only)."""
+    payload = request.get_json(silent=True) or request.form
+    return _womens_predict_response(
+        str(payload.get("home_team", "")).strip(), str(payload.get("away_team", "")).strip()
+    )
+
+
+def _womens_predict_response(home_team: str, away_team: str):
+    from predictions import is_womens_team
+
+    if not (is_womens_team(home_team) and is_womens_team(away_team)):
+        return jsonify({"ok": False, "error": "Both teams must be women's teams."}), 400
+    try:
+        result = _predict(home_team, away_team, mode="womens")
+    except Exception:
+        return jsonify({"ok": False, "error": "Prediction failed"}), 400
+    return jsonify({"ok": True, "prediction": result})
+
+
 @predictions_bp.get("/api/h2h")
 @_cached_response(ttl=config.CACHE_TTL_DEFAULT)
 def api_h2h():
@@ -2054,13 +2087,10 @@ def api_h2h():
 
     if not team1_input or not team2_input:
         return jsonify({"ok": False, "error": "Missing teams"}), 400
+    if _mixes_mens_and_womens(team1_input, team2_input):
+        return jsonify({"ok": False, "error": "Men's and women's teams never play each other."}), 400
 
-    if mode == "mls":
-        pm_mod = pm_mls
-    elif mode == "extra":
-        pm_mod = pm_extra
-    else:
-        pm_mod = pm_global
+    pm_mod = pm_for_mode(resolve_prediction_mode(mode, team1_input, team2_input))
 
     head_to_head, current_form = _load_h2h_and_form(pm_mod)
     form_teams = current_form.get("teams", {}) if isinstance(current_form, dict) else {}
@@ -2092,8 +2122,9 @@ def api_predict():
     home_team = str(payload.get("home_team", "")).strip()
     away_team = str(payload.get("away_team", "")).strip()
     mode = str(payload.get("mode", "global")).strip().lower()
-    if mode not in ("global", "mls", "extra"):
-        mode = "global"
+    if _mixes_mens_and_womens(home_team, away_team):
+        return jsonify({"ok": False, "error": "Men's and women's teams never play each other."}), 400
+    mode = resolve_prediction_mode(mode, home_team, away_team)
     try:
         result = _predict(home_team, away_team, mode=mode)
     except Exception:

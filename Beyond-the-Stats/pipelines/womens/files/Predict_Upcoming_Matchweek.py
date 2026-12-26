@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 import joblib
 import pandas as pd
 from shared import probability_calibration as _prob_calibration  # noqa: E402
+from shared import pit_model as _pit_model  # noqa: E402
 
 import Predict_Match as pm
 from shared import sqlite_store as store
@@ -377,13 +378,20 @@ def predict_upcoming(window_days: int = 365):
     # Save to CSV
     os.makedirs(os.path.dirname(PREDICTIONS_FILE), exist_ok=True)
     df_out = pd.DataFrame(rows)
+    # Point-in-time 1X2 model (shared/pit_model.py): pre-match features only.
+    df_out = _pit_model.apply_to_frame(df_out, "womens", str(_bts_paths.WOMENS_DATA_DIR / "Processed_Data"))
     df_out = _prob_calibration.calibrate_prediction_frame(df_out)
     df_out = _refresh_1x2_derived_fields(df_out)
     df_out.to_csv(PREDICTIONS_FILE, index=False)
     print(f"Saved {len(rows)} predictions to {PREDICTIONS_FILE}")
 
-    # Upsert to SQLite
-    res = _replace_womens_upcoming_rows(rows)
+    # Upsert the final (model + calibrated) rows to SQLite. The raw ``rows``
+    # were stored before, so the app showed and graded uncalibrated odds.
+    final_rows = [
+        {k: (None if isinstance(v, float) and v != v else v) for k, v in r.items()}
+        for r in df_out.to_dict(orient="records")
+    ]
+    res = _replace_womens_upcoming_rows(final_rows)
     print(f"Upserted {res.get('upserted', 0)} predictions to SQLite upcoming_games "
           f"(removed {res.get('removed_stale', 0)} stale womens rows).")
 

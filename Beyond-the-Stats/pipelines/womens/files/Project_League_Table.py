@@ -235,9 +235,18 @@ def _model_pair_probabilities(competition: str = NWSL_COMPETITION):
         print(f"[WARN] womens model unavailable for playoff matchups ({exc}); using neutral prior")
         return lambda home, away: (0.44, 0.26, 0.30)
 
+    from shared import pit_model as _pit_model
+
+    womens_processed = os.path.join(str(_bts_paths.WOMENS_DATA_DIR), "Processed_Data")
+
     def probs(home: str, away: str):
         key = (home, away)
         if key not in cache:
+            # Point-in-time 1X2 model (shared/pit_model.py) first.
+            pit = _pit_model.pair_probs("womens", womens_processed, home, away, competition)
+            if pit:
+                cache[key] = (pit["H"], pit["D"], pit["A"])
+                return cache[key]
             try:
                 X = pm.build_features(
                     pm.build_match_input(home, away), season_key, league_dir, strength,

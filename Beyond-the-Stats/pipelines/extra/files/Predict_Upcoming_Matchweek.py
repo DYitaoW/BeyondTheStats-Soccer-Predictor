@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 import joblib
 import pandas as pd
 from shared import probability_calibration as _prob_calibration  # noqa: E402
+from shared import pit_model as _pit_model  # noqa: E402
 
 import Predict_Match as pm
 
@@ -1072,6 +1073,11 @@ def main():
     if not out.empty:
         out = out.sort_values(["match_date", "competition", "home_team", "away_team"])
 
+    # Point-in-time 1X2 model (shared/pit_model.py): pre-match features only.
+    out = _pit_model.apply_to_frame(
+        out, "extra", str(_bts_paths.EXTRA_DATA_DIR / "Processed_Data"),
+        extra_sources=[("europe", str(_bts_paths.EUROPE_DATA_DIR / "Processed_Data"))],
+    )
     out = _prob_calibration.calibrate_prediction_frame(out)
     os.makedirs(PREDICTIONS_DIR, exist_ok=True)
     out.to_csv(PREDICTIONS_FILE, index=False)

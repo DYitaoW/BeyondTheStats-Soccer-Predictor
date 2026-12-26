@@ -60,6 +60,14 @@ OUTPUT_COLUMNS = [
     "HomeLeaguePosBefore",
     "AwayLeaguePosBefore",
     "ResultNum",
+    # Extra match stats for the point-in-time model (blank when ESPN had none).
+    "HC",
+    "AC",
+    "HF",
+    "AF",
+    "HPoss",
+    "APoss",
+    "HasStats",
 ]
 
 
@@ -190,6 +198,11 @@ def convert_raw_to_standard(df):
     out["FTAG"] = pd.to_numeric(df["AG"], errors="coerce").fillna(0).astype(int)
     out["FTR"] = df["Res"].astype(str).str.strip()
 
+    # HS/HST/AS/AST keep their old defaults for the tree model; HasStats says
+    # whether ESPN really had shot data (the point-in-time model skips fills).
+    out["HasStats"] = pd.to_numeric(df.get("HS"), errors="coerce").notna().astype(int).values
+    for col in ("HC", "AC", "HF", "AF", "HPoss", "APoss"):
+        out[col] = pd.to_numeric(df[col], errors="coerce").values if col in df.columns else float("nan")
     out["HS"] = pd.to_numeric(df.get("HS"), errors="coerce").fillna(12).astype(int)
     out["HST"] = pd.to_numeric(df.get("HST"), errors="coerce").fillna(4).astype(int)
     out["AS"] = pd.to_numeric(df.get("AS"), errors="coerce").fillna(10).astype(int)

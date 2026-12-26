@@ -342,6 +342,21 @@ def should_notify_pipeline_event(trigger: str, *, phase: str, ok: bool | None = 
     return True
 
 
+AUTOMATIC_NFL_TRIGGERS = {"scheduled", "daily", "startup"}
+
+
+def should_notify_nfl_event(trigger: str, *, phase: str, ok: bool | None = None) -> bool:
+    """NFL runs that come with the regular pipeline (daily, backend boot, startbts)
+    post only when they fail. Manual refresh and retrain post start and finish."""
+    if (trigger or "").strip().lower() not in AUTOMATIC_NFL_TRIGGERS:
+        return True
+    if phase == "started":
+        return False
+    if phase == "finished" and ok:
+        return False
+    return True
+
+
 def format_refresh_timestamp(raw: object) -> str:
     text = "" if raw is None else str(raw).strip()
     if not text:
@@ -738,27 +753,54 @@ def format_status_message(snapshot: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-class BackendHealthWatch:
-    """Turn successive health probes into down / recovered events."""
+HEALTH_GRACE_SECONDS = 60.0
 
-    def __init__(self, fail_threshold: int = 2, recover_threshold: int = 1) -> None:
+
+class BackendHealthWatch:
+    """Turn successive health probes into down / recovered events.
+
+    The backend can take a minute to answer ``/api/health`` after a start or a
+    reload, so "unreachable" needs ``fail_threshold`` failed probes in a row
+    and at least ``grace_s`` seconds since the first of them.
+    """
+
+    def __init__(
+        self,
+        fail_threshold: int = 2,
+        recover_threshold: int = 1,
+        grace_s: float = HEALTH_GRACE_SECONDS,
+        clock=None,
+    ) -> None:
+        import time as _time
+
         self.fail_threshold = max(1, int(fail_threshold))
         self.recover_threshold = max(1, int(recover_threshold))
+        self.grace_s = max(0.0, float(grace_s))
+        self._clock = clock or _time.monotonic
         self._fails = 0
+        self._first_fail: Optional[float] = None
         self._oks = 0
         self._down = False
 
     def observe(self, healthy: bool) -> Optional[str]:
         if healthy:
             self._fails = 0
+            self._first_fail = None
             self._oks += 1
             if self._down and self._oks >= self.recover_threshold:
                 self._down = False
                 return "backend_recovered"
             return None
+        now = self._clock()
         self._oks = 0
         self._fails += 1
-        if not self._down and self._fails >= self.fail_threshold:
+        if self._first_fail is None:
+            self._first_fail = now
+        if (
+            not self._down
+            and self._fails >= self.fail_threshold
+            and now - self._first_fail >= self.grace_s
+        ):
             self._down = True
             return "backend_unreachable"
         return None

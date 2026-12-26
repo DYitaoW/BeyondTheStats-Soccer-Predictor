@@ -809,10 +809,13 @@ class BackendServer:
             window_days,
             api_token,
         )
+        # Extra leagues come from ESPN and the script has no --api-token
+        # option (passing one makes argparse exit with an error), the same
+        # as the extra step in Run_All_Pipeline.
         cmd_extra = self._upcoming_refresh_cmd(
             EXTRA_FILES_DIR / "Predict_Upcoming_Matchweek.py",
             window_days,
-            api_token,
+            "",
         )
         failed_steps: list[str] = []
         try:
@@ -1052,13 +1055,17 @@ class BackendServer:
         self._nfl_proc = proc
         self._nfl_started_monotonic = time.monotonic()
         LOG.info("[nfl] starting trigger=%s retrain=%s pid=%s", trigger, retrain, proc.pid)
-        self._notify_ops(
-            "nfl_pipeline_started",
-            "NFL retrain started" if retrain else "NFL refresh started",
-            description="NFL runs after soccer. A second message follows when it finishes.",
-            level="info",
-            fields={"Trigger": trigger, "Retrain": str(retrain), "PID": str(proc.pid)},
-        )
+        from shared.discord_ops import should_notify_nfl_event
+
+        # Daily and startup NFL runs stay quiet unless they fail.
+        if should_notify_nfl_event(trigger, phase="started"):
+            self._notify_ops(
+                "nfl_pipeline_started",
+                "NFL retrain started" if retrain else "NFL refresh started",
+                description="NFL runs after soccer. A second message follows when it finishes.",
+                level="info",
+                fields={"Trigger": trigger, "Retrain": str(retrain), "PID": str(proc.pid)},
+            )
 
         def _reader():
             try:
@@ -1118,6 +1125,12 @@ class BackendServer:
             fields["Error"] = str(status.get("error"))[:500]
         if self._nfl_started_monotonic is not None:
             fields["Duration"] = f"{(time.monotonic() - self._nfl_started_monotonic) / 60.0:.1f} min"
+        from shared.discord_ops import should_notify_nfl_event
+
+        if not should_notify_nfl_event(trigger, phase="finished", ok=ok):
+            LOG.info("[nfl] finished trigger=%s ok=%s (no Discord post for automatic runs)", trigger, ok)
+            self._nfl_started_monotonic = None
+            return
         self._notify_ops(
             "nfl_pipeline_finished",
             "NFL pipeline finished" if ok else "NFL pipeline failed",

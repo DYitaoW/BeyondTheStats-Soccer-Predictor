@@ -965,10 +965,152 @@ def ensure_store(db_path: Optional[Path] = None) -> Path:
     return path
 
 
+# Pre-match prediction fields carried onto a settled row that arrives without
+# them (UEFA / Leagues Cup results come from an ESPN backfill with no odds).
+_PAST_PREDICTION_FIELDS = (
+    "prob_home", "prob_draw", "prob_away", "prob_home_text", "prob_draw_text", "prob_away_text",
+    "predicted_result", "probability_reasoning", "prediction_quality", "winner_label",
+    "pred_home_goals", "pred_away_goals", "pred_home_shots", "pred_away_shots",
+    "pred_home_sot", "pred_away_sot", "correct_score_dist", "double_chance",
+    "total_goals_dist", "first_to_score", "clean_sheet", "odds_home", "odds_draw", "odds_away",
+)
+
+
+def _row_has_prediction(row: dict) -> bool:
+    """True when a row carries real H/D/A probabilities."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("has_prediction") in (False, 0, "0", "false", "False"):
+        return False
+    if str(row.get("schedule_only") or "").strip().lower() in {"1", "true"}:
+        return False
+    total = 0.0
+    for k in ("prob_home", "prob_draw", "prob_away"):
+        try:
+            v = float(row.get(k))
+        except (TypeError, ValueError):
+            return False
+        if v != v or v < 0:  # NaN / negative
+            return False
+        total += v
+    return total > 0
+
+
+def _graded_result(row: dict) -> str:
+    try:
+        h, a = int(float(row.get("actual_home_goals"))), int(float(row.get("actual_away_goals")))
+        return "H" if h > a else ("A" if a > h else "D")
+    except (TypeError, ValueError):
+        res = str(row.get("actual_result") or "").strip().upper()
+        return res if res in {"H", "D", "A"} else ""
+
+
+def _carry_prediction(row: dict, source: dict, *, snapshot: bool) -> dict:
+    """Copy pre-match prediction fields from ``source`` onto a settled ``row``."""
+    out = dict(row)
+    for k in _PAST_PREDICTION_FIELDS:
+        v = source.get(k)
+        if v not in (None, "", [], {}) and out.get(k) in (None, "", [], {}):
+            out[k] = v
+    # Not prediction_key: it is part of the storage key, and a re-upsert would fork the row.
+    for k in ("match_datetime_utc", "match_datetime_et", "match_id"):
+        if out.get(k) in (None, "") and source.get(k) not in (None, ""):
+            out[k] = source[k]
+    out["has_prediction"] = True
+    out["schedule_only"] = "0"
+    if snapshot and not isinstance(out.get("prematch_prediction"), dict):
+        out["prematch_prediction"] = dict(source)
+    elif not snapshot and isinstance(source.get("prematch_prediction"), dict):
+        out.setdefault("prematch_prediction", source["prematch_prediction"])
+    if not out.get("predicted_result"):
+        probs = {k: float(out[f"prob_{n}"]) for k, n in (("H", "home"), ("D", "draw"), ("A", "away"))}
+        out["predicted_result"] = max(probs, key=probs.get)
+    result = _graded_result(out)
+    if result:
+        out["is_correct"] = "1" if str(out.get("predicted_result")).strip().upper() == result else "0"
+    return out
+
+
+def _find_upcoming_prediction(conn: sqlite3.Connection, row: dict, cache: dict) -> Optional[dict]:
+    """The stored pre-match prediction (``upcoming_games``) for a settled fixture.
+
+    Same date and competition (so men's and women's sides never cross), then
+    the ESPN ``match_id`` or the canonical home/away pair.
+    """
+    date_iso = _row_date_iso(row)
+    comp = str(row.get("competition") or "").strip()
+    if not date_iso or not comp:
+        return None
+    ck = (date_iso, comp)
+    if ck not in cache:
+        found = []
+        try:
+            for r in conn.execute(
+                f"SELECT payload_json FROM {_UPCOMING_TABLE} WHERE match_date_iso = ? AND competition = ?",
+                (date_iso, comp),
+            ):
+                p = _json_loads(r["payload_json"])
+                if isinstance(p, dict) and _row_has_prediction(p) and not _graded_result(p):
+                    found.append(p)
+        except Exception:
+            found = []
+        cache[ck] = found
+    candidates = cache[ck]
+    if not candidates:
+        return None
+    mid = str(row.get("match_id") or "").strip()
+
+    def canon(team) -> str:
+        t = str(team or "").strip()
+        return (_resolve_canonical_team(t, comp) or t).lower()
+
+    pair = (canon(row.get("home_team")), canon(row.get("away_team")))
+    hits = []
+    for p in candidates:
+        pmid = str(p.get("match_id") or "").strip()
+        if mid and pmid and mid == pmid:
+            hits.append(p)
+            continue
+        ph = canon(p.get("canonical_home_team") or p.get("home_team"))
+        pa = canon(p.get("canonical_away_team") or p.get("away_team"))
+        if (ph, pa) == pair:
+            hits.append(p)
+    if not hits:
+        return None
+    # Prefer the API-shaped row (ESPN id, text probabilities) over the bare CSV copy.
+    return max(hits, key=lambda p: (bool(str(p.get("match_id") or "").strip()), bool(p.get("prob_home_text"))))
+
+
+def _attach_missing_prediction(conn: sqlite3.Connection, key: str, row: dict, cache: dict) -> dict:
+    """Keep / attach the pre-match prediction of a settled row that has none.
+
+    A result-only write (cup ESPN backfill) used to replace the stored payload
+    and leave UEFA / Leagues Cup results without the model's odds.
+    """
+    if _row_has_prediction(row) or not _graded_result(row):
+        return row
+    if str(row.get("schedule_only") or "").strip().lower() in {"1", "true"}:
+        return row
+    try:
+        prior_row = conn.execute(
+            f"SELECT payload_json FROM {_PAST_TABLE} WHERE storage_key = ?", (key,)
+        ).fetchone()
+    except Exception:
+        prior_row = None
+    prior = _json_loads(prior_row["payload_json"]) if prior_row else None
+    if isinstance(prior, dict) and _row_has_prediction(prior):
+        return _carry_prediction(row, prior, snapshot=False)
+    pred = _find_upcoming_prediction(conn, row, cache)
+    if pred:
+        return _carry_prediction(row, pred, snapshot=True)
+    return row
+
+
 def _upsert_past_games_conn(conn: sqlite3.Connection, rows: Iterable[dict]) -> dict:
     upserted = 0
     skipped = 0
     now = _utc_now()
+    prediction_cache: dict = {}
     for row in rows:
         if not isinstance(row, dict):
             skipped += 1
@@ -977,6 +1119,7 @@ def _upsert_past_games_conn(conn: sqlite3.Connection, rows: Iterable[dict]) -> d
         if not key:
             skipped += 1
             continue
+        row = _attach_missing_prediction(conn, key, row, prediction_cache)
         date_iso = _row_date_iso(row) or None
         if date_iso and not row.get("match_date_iso"):
             row = dict(row)
@@ -1009,6 +1152,24 @@ def _upsert_past_games_conn(conn: sqlite3.Connection, rows: Iterable[dict]) -> d
         )
         upserted += 1
     return {"upserted": upserted, "skipped": skipped}
+
+
+def backfill_past_game_predictions(from_date: str = "", db_path: Optional[Path] = None) -> dict:
+    """Attach stored pre-match predictions to settled rows that have none.
+
+    Re-upserts ``past_games`` rows without probabilities through
+    ``_attach_missing_prediction`` (``upcoming_games`` keeps predictions for
+    35 days, so older results stay without odds).
+    """
+    rows = [r for r in load_past_games(from_date=from_date, db_path=db_path)
+            if not _row_has_prediction(r) and _graded_result(r)]
+    before = len(rows)
+    if not rows:
+        return {"checked": 0, "attached": 0}
+    upsert_past_games(rows, db_path=db_path)
+    after = [r for r in load_past_games(from_date=from_date, db_path=db_path)
+             if not _row_has_prediction(r) and _graded_result(r)]
+    return {"checked": before, "attached": before - len(after)}
 
 
 def upsert_past_games(rows: Iterable[dict], db_path: Optional[Path] = None) -> dict:
@@ -1310,6 +1471,7 @@ def load_team_recent_matches(
     team_name: str,
     limit: int = 10,
     db_path: Optional[Path] = None,
+    competition: str = "",
 ) -> list[dict]:
     """Return the most recent finished matches for a team from past_games and live_score_history.
 
@@ -1330,7 +1492,7 @@ def load_team_recent_matches(
         names = {t.lower()}
     names_list = sorted(names)
     marks = ",".join("?" for _ in names_list)
-    fetch_limit = max(1, int(limit)) * 4
+    fetch_limit = max(1, int(limit)) * 8  # headroom: the other side's rows are dropped below
 
     def _int_or_none(value):
         try:
@@ -1369,6 +1531,8 @@ def load_team_recent_matches(
     finally:
         conn.close()
 
+    from shared.gender import is_womens_competition, is_womens_query
+
     candidates: list[dict] = []
     for source_rows in (past_rows, live_rows):
         for r in source_rows:
@@ -1381,6 +1545,19 @@ def load_team_recent_matches(
             if str(payload.get("competition", "") or "").startswith("Test/"):
                 continue
             candidates.append(payload)
+
+    # Men's and women's sides never meet and share bare club names ("Chelsea"
+    # in the PL and the WSL): keep one side only. A women's competition or a
+    # women's name ("Arsenal Women") asks for the women's side; otherwise the
+    # men's rows, unless there are none (NWSL clubs carry no "Women" marker).
+    def _row_womens(payload: dict) -> bool:
+        return is_womens_competition(payload.get("competition", ""))
+
+    if is_womens_query(t, competition):
+        candidates = [p for p in candidates if _row_womens(p)]
+    else:
+        mens = [p for p in candidates if not _row_womens(p)]
+        candidates = mens or candidates
 
     matches: list[dict] = []
     seen_keys: set[str] = set()

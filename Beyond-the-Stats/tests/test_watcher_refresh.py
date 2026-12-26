@@ -213,6 +213,16 @@ class WatcherNotifyTests(unittest.TestCase):
             self.assertIn("--api-token", mls_cmd)
             self.assertEqual(mls_cmd[mls_cmd.index("--api-token") + 1], "secret-token")
             self.assertNotIn("secret-token", server._format_cmd(mls_cmd))
+            # The extra-leagues script has no --api-token option.
+            from Backend.server import EXTRA_FILES_DIR
+
+            extra_cmds = [
+                call.args[0]
+                for call in run.call_args_list
+                if Path(str(call.args[0][1])).parent.resolve() == EXTRA_FILES_DIR.resolve()
+            ]
+            self.assertEqual(len(extra_cmds), 1)
+            self.assertNotIn("--api-token", extra_cmds[0])
 
             notify.assert_called_once()
             fields = notify.call_args.kwargs["fields"]

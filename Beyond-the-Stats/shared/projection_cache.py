@@ -184,7 +184,17 @@ def _matchup_key(home: str, away: str, competition: str) -> str:
     h = str(home or "").strip().lower()
     a = str(away or "").strip().lower()
     c = str(competition or "").strip().lower()
-    return f"{c}|{h}|{a}"
+    # Probabilities from the point-in-time model must not mix with old-model
+    # entries cached earlier the same day.
+    try:
+        from shared import pit_model as _pit  # type: ignore
+    except Exception:  # pragma: no cover - pipeline dirs on sys.path
+        try:
+            import pit_model as _pit  # type: ignore
+        except Exception:
+            _pit = None
+    tag = _pit.cache_tag() if _pit is not None else ""
+    return f"{tag}|{c}|{h}|{a}" if tag else f"{c}|{h}|{a}"
 
 
 def _ensure_matchup_day() -> str:

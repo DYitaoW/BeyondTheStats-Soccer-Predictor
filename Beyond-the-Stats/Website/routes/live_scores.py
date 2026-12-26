@@ -426,12 +426,14 @@ def _enrich_with_upcoming_prediction(entry: dict, mid: str) -> dict:
     except Exception:
         if not entry.get("last_5_home") and h_team:
             try:
-                entry["last_5_home"] = _sqlite_store.load_team_recent_matches(str(h_team), limit=5)
+                entry["last_5_home"] = _sqlite_store.load_team_recent_matches(
+                    str(h_team), limit=5, competition=str(entry.get("competition") or ""))
             except Exception:
                 entry["last_5_home"] = []
         if not entry.get("last_5_away") and a_team:
             try:
-                entry["last_5_away"] = _sqlite_store.load_team_recent_matches(str(a_team), limit=5)
+                entry["last_5_away"] = _sqlite_store.load_team_recent_matches(
+                    str(a_team), limit=5, competition=str(entry.get("competition") or ""))
             except Exception:
                 entry["last_5_away"] = []
 

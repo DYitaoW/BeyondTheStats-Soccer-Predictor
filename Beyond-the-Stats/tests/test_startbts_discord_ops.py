@@ -137,7 +137,7 @@ class StartbtsDiscordModeTests(unittest.TestCase):
         self.assertIn("launchd", order)
         self.assertGreaterEqual(nfl_ready.call_count, 1)
         nfl_ready.assert_called_with(app)
-        queue_nfl.assert_called_once_with(app)
+        queue_nfl.assert_called_once_with(app, automatic=True)
 
     def test_resolve_app_dir_uses_launchd_install(self):
         with tempfile.TemporaryDirectory() as tmp:

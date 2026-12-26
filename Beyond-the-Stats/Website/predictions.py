@@ -49,6 +49,10 @@ if config.MLS_FILES_DIR not in sys.path:
 if config.EXTRA_FILES_DIR not in sys.path:
     sys.path.insert(0, config.EXTRA_FILES_DIR)
 
+# Website prediction modes. "womens" is NWSL + WSL: its own data, Team_Data,
+# model and form index; men's modes never read women's data and vice versa.
+PREDICTION_MODES = ("global", "mls", "extra", "womens")
+
 
 def _load_module(module_name, file_path):
     """Dynamically import a module from a specific file path."""
@@ -62,6 +66,7 @@ def _load_module(module_name, file_path):
 pm_global = _load_module("predict_match_global", os.path.join(config.FILES_DIR, "Predict_Match.py"))
 pm_mls = _load_module("predict_match_mls", os.path.join(config.MLS_FILES_DIR, "Predict_Match.py"))
 pm_extra = _load_module("predict_match_extra", os.path.join(config.EXTRA_FILES_DIR, "Predict_Match.py"))
+pm_womens = _load_module("predict_match_womens", os.path.join(config.WOMENS_FILES_DIR, "Predict_Match.py"))
 uefa = _load_module("uefa_data_manager", os.path.join(config.FILES_DIR, "UEFA_Data_Manager.py"))
 
 _h2h_form_cache: dict[str, tuple[float, tuple[dict, dict]]] = {}
@@ -69,6 +74,7 @@ _ctx_lock = threading.Lock()
 _ctx_global = None
 _ctx_mls = None
 _ctx_extra = None
+_ctx_womens = None
 _static_predictions_cache = {}
 _static_team_cache = {}
 _last_pipeline_run = None
@@ -246,6 +252,7 @@ def _build_last5_form_index(mode):
         "global": config.EUROPE_PROCESSED_DIR,
         "mls": config.MLS_PROCESSED_DIR,
         "extra": config.EXTRA_PROCESSED_DIR,
+        "womens": config.WOMENS_PROCESSED_DIR,
     }
     processed_dir = mode_dirs.get(mode)
     team_matches = defaultdict(list)
@@ -299,7 +306,7 @@ def _build_last5_form_index(mode):
 
     # Overlay settled results (incl. games finished today via the live poller)
     # so form updates at the final whistle, not at the next pipeline run.
-    _overlay_recent_settled_results(team_matches)
+    _overlay_recent_settled_results(team_matches, womens=(mode == "womens"))
 
     # A completed match can never be dated after today (guards against
     # day/month-swapped pipeline dates and placeholder future rows).
@@ -336,13 +343,17 @@ def _build_last5_form_index(mode):
     return result_index
 
 
-def _overlay_recent_settled_results(team_matches) -> None:
+def _overlay_recent_settled_results(team_matches, womens: bool = False) -> None:
     """Append recent settled past_games rows to a team -> matches index.
 
     Entries use the same shape as the CSV index (``result`` is from the
     team's perspective: H = won, A = lost, D = draw) and are filed under the
     raw *and* canonical team names so lookups by either spelling see them.
+    Only rows of one side are used: men's indexes never see women's results
+    and the women's index never sees men's.
     """
+    from shared.gender import is_womens_competition
+
     try:
         from shared import sqlite_store
 
@@ -359,6 +370,8 @@ def _overlay_recent_settled_results(team_matches) -> None:
         comp = str(p.get("competition", "")).strip()
         if "friendl" in comp.lower():
             continue
+        if is_womens_competition(comp) != bool(womens):
+            continue
         date_str = str(p.get("match_date_iso") or p.get("match_date") or "")[:10]
         home = str(p.get("home_team", "")).strip()
         away = str(p.get("away_team", "")).strip()
@@ -374,23 +387,51 @@ def _overlay_recent_settled_results(team_matches) -> None:
         ftr = "H" if hg > ag else ("A" if ag > hg else "D")
         c_home = str(p.get("canonical_home_team") or canonical_team_name(home, comp) or home)
         c_away = str(p.get("canonical_away_team") or canonical_team_name(away, comp) or away)
+        opp_home, opp_away = home, away
+        if womens:
+            # WSL rows store bare club names; show the women's side ("Arsenal Women").
+            from shared.gender import has_womens_team_marker
+
+            opp_home = c_home if has_womens_team_marker(c_home) else home
+            opp_away = c_away if has_womens_team_marker(c_away) else away
         home_entry = {
-            "opponent": away, "date": date_str, "result": ftr,
+            "opponent": opp_away, "date": date_str, "result": ftr,
             "home_score": hg, "away_score": ag, "is_home": True,
             "venue": "home", "competition": comp, "source": "settled",
         }
         away_entry = {
-            "opponent": home, "date": date_str,
+            "opponent": opp_home, "date": date_str,
             "result": "H" if ftr == "A" else ("A" if ftr == "H" else "D"),
             "home_score": hg, "away_score": ag, "is_home": False,
             "venue": "away", "competition": comp, "source": "settled",
         }
-        for key in {home, c_home}:
-            if key:
-                team_matches[key].append(dict(home_entry))
-        for key in {away, c_away}:
-            if key:
-                team_matches[key].append(dict(away_entry))
+        home_keys, away_keys = _form_index_keys(home, c_home, comp), _form_index_keys(away, c_away, comp)
+        for key in home_keys:
+            team_matches[key].append(dict(home_entry))
+        for key in away_keys:
+            team_matches[key].append(dict(away_entry))
+
+
+def _form_index_keys(raw: str, canonical: str, competition: str) -> set:
+    """Names a settled row is filed under in the last-5 index.
+
+    Men's and women's sides never meet, so a women's result is filed only
+    under women's names: a WSL row stores the bare club name ("Chelsea"),
+    which used to put women's games into the men's Chelsea form.
+    """
+    from shared.gender import has_womens_team_marker, is_womens_competition
+
+    names = {n for n in (raw, canonical) if n}
+    if not is_womens_competition(competition):
+        return {n for n in names if not has_womens_team_marker(n)}
+    # Women's rows only reach the women's index, so the bare spelling is safe
+    # there (NWSL and "London City Lionesses" carry no marker); the " Women"
+    # spelling matches WSL CSV / pipeline names.
+    out = set(names)
+    for n in names:
+        if not has_womens_team_marker(n):
+            out.add(f"{n} Women")
+    return out
 
 
 def _last5_for(form_index: dict, *names) -> list:
@@ -436,6 +477,7 @@ def _build_strength_index(mode):
         "global": (pm_global, "global"),
         "mls": (pm_mls, "mls"),
         "extra": (pm_extra, "extra"),
+        "womens": (pm_womens, "womens"),
     }
     entry = mode_info.get(mode)
     if not entry:
@@ -563,6 +605,8 @@ def _get_static_predictions(mode):
         path = config.STATIC_PREDICTIONS_MLS_FILE
     elif mode == "extra":
         path = config.STATIC_PREDICTIONS_EXTRA_FILE
+    elif mode == "womens":
+        path = config.STATIC_PREDICTIONS_WOMENS_FILE
     else:
         path = config.STATIC_PREDICTIONS_GLOBAL_FILE
     if not path or not os.path.exists(path):
@@ -796,6 +840,82 @@ def _latest_season_for_competition(season_teams, competition, fallback, parse_st
     return best_key or fallback
 
 
+def pm_for_mode(mode):
+    """Predict_Match module for a website prediction mode."""
+    return {"mls": pm_mls, "extra": pm_extra, "womens": pm_womens}.get(str(mode or "").strip().lower(), pm_global)
+
+
+_WOMENS_ROSTER_CACHE: dict = {}
+
+
+def womens_team_names() -> set:
+    """Lower-cased names on the women's pipeline roster (NWSL + WSL)."""
+    path = os.path.join(pm_womens.TEAM_DATA_DIR, "overall_teams.json")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return set()
+    if _WOMENS_ROSTER_CACHE.get("mtime") != mtime:
+        names = {str(t).strip().lower() for t in _load_teams_from_team_data(pm_womens)}
+        _WOMENS_ROSTER_CACHE.update(mtime=mtime, names=names)
+    return _WOMENS_ROSTER_CACHE.get("names", set())
+
+
+def is_womens_team(name, competition: str = "") -> bool:
+    """True for a women's side: women's competition, "Women" marker, or on the women's roster."""
+    from shared.gender import is_womens_query
+
+    text = str(name or "").strip()
+    if is_womens_query(text, competition):
+        return True
+    if not text:
+        return False
+    low = text.lower()
+    roster = womens_team_names()
+    if low in roster:
+        return True
+    canon = str(canonical_team_name(text) or "").strip().lower()
+    return bool(canon) and canon in roster and not has_mens_team(text)
+
+
+def has_mens_team(name) -> bool:
+    """True when ``name`` is on any men's roster (global / MLS / extra)."""
+    low = str(name or "").strip().lower()
+    if not low:
+        return False
+    for pm_mod in (pm_global, pm_mls, pm_extra):
+        key = f"mens:{pm_mod.TEAM_DATA_DIR}"
+        path = os.path.join(pm_mod.TEAM_DATA_DIR, "overall_teams.json")
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        cached = _WOMENS_ROSTER_CACHE.get(key)
+        if not cached or cached[0] != mtime:
+            cached = (mtime, {str(t).strip().lower() for t in _load_teams_from_team_data(pm_mod)})
+            _WOMENS_ROSTER_CACHE[key] = cached
+        if low in cached[1]:
+            return True
+    return False
+
+
+def resolve_prediction_mode(mode, *teams, competition: str = "") -> str:
+    """Website mode for a request: women's teams always use the women's mode.
+
+    Men's and women's sides never play each other, so a women's team is never
+    looked up in a men's model, form or H2H file (and vice versa).
+    """
+    mode = str(mode or "global").strip().lower()
+    if mode not in PREDICTION_MODES:
+        mode = "global"
+    named = [t for t in teams if str(t or "").strip()]
+    if named and any(is_womens_team(t, competition) for t in named):
+        return "womens"
+    if mode == "womens" and named and not any(is_womens_team(t, competition) for t in named):
+        return "global"
+    return mode
+
+
 def _utc_to_et(utc_str):
     """Convert a UTC datetime string to ET; return empty string on failure."""
     try:
@@ -811,7 +931,13 @@ def _utc_to_et(utc_str):
 
 def get_context(mode="global"):
     """Return lazily initialized prediction context for global or MLS mode."""
-    global _ctx_global, _ctx_mls, _ctx_extra
+    global _ctx_global, _ctx_mls, _ctx_extra, _ctx_womens
+    if mode == "womens":
+        if _ctx_womens is None:
+            with _ctx_lock:
+                if _ctx_womens is None:
+                    _ctx_womens = _load_context(pm_womens)
+        return _ctx_womens
     if mode == "mls":
         if _ctx_mls is None:
             with _ctx_lock:
@@ -1545,8 +1671,8 @@ def _load_upcoming_rows(
         return [dict(r) for r in rows], acc_s, lg_s
 
     # Pre-build form & strength indices (only for modes that have processed data)
-    form_index = _build_last5_form_index(target_mode) if target_mode in ("global", "mls", "extra") else {}
-    strength_index = _build_strength_index(target_mode) if target_mode in ("global", "mls", "extra") else {}
+    form_index = _build_last5_form_index(target_mode) if target_mode in PREDICTION_MODES else {}
+    strength_index = _build_strength_index(target_mode) if target_mode in PREDICTION_MODES else {}
 
     rows = []
     for row in frame.to_dict(orient="records"):
@@ -2488,11 +2614,12 @@ def run_live_results_updater():
 
 def _invalidate_prediction_caches(*, reload_contexts: bool = False) -> None:
     """Clear in-memory predictor state and Redis API caches after a pipeline run."""
-    global _ctx_global, _ctx_mls, _ctx_extra, _PAST_GAME_PREDICTION_LOOKUP_CACHE
+    global _ctx_global, _ctx_mls, _ctx_extra, _ctx_womens, _PAST_GAME_PREDICTION_LOOKUP_CACHE
     with _ctx_lock:
         _ctx_global = None
         _ctx_mls = None
         _ctx_extra = None
+        _ctx_womens = None
     with _PAST_GAME_PREDICTION_LOOKUP_LOCK:
         _PAST_GAME_PREDICTION_LOOKUP_CACHE = None
     _static_predictions_cache.clear()
@@ -2520,6 +2647,7 @@ def _invalidate_prediction_caches(*, reload_contexts: bool = False) -> None:
             get_context("global")
             get_context("mls")
             get_context("extra")
+            get_context("womens")
             print("[refresh] Model contexts reloaded successfully.")
         except Exception as exc:
             print(f"[refresh] Context reload warning: {exc}")
@@ -2969,9 +3097,16 @@ def _build_past_game_prediction_lookup() -> dict[str, dict]:
         if legacy_ck.strip("|"):
             keys_to_index.append(legacy_ck)
 
+        from shared.sqlite_store import _row_has_prediction
+
+        row_has_pred = _row_has_prediction(row)
         for k in keys_to_index:
             existing = lookup.get(k)
             if existing and _past_row_looks_api_complete(existing) and not _past_row_looks_api_complete(row):
+                continue
+            # A settled result without odds (cup ESPN backfill) must never hide
+            # the fixture's stored prediction.
+            if existing and not row_has_pred and _row_has_prediction(existing):
                 continue
             lookup[k] = row
 

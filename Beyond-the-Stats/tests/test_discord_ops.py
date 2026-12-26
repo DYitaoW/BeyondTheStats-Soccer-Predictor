@@ -256,12 +256,29 @@ class DiscordOpsDeliveryTests(unittest.TestCase):
 
 class DiscordHealthWatchTests(unittest.TestCase):
     def test_requires_two_failures_then_one_recovery(self):
-        watch = discord_ops.BackendHealthWatch(fail_threshold=2, recover_threshold=1)
+        watch = discord_ops.BackendHealthWatch(fail_threshold=2, recover_threshold=1, grace_s=0)
         self.assertIsNone(watch.observe(False))
         self.assertEqual(watch.observe(False), "backend_unreachable")
         self.assertIsNone(watch.observe(False))
         self.assertEqual(watch.observe(True), "backend_recovered")
         self.assertIsNone(watch.observe(True))
+
+    def test_slow_startup_inside_a_minute_is_not_reported(self):
+        now = [0.0]
+        watch = discord_ops.BackendHealthWatch(fail_threshold=2, recover_threshold=1, clock=lambda: now[0])
+        self.assertIsNone(watch.observe(False))  # t=0
+        now[0] = 30.0
+        self.assertIsNone(watch.observe(False))  # two failures, but only 30s
+        now[0] = 45.0
+        self.assertIsNone(watch.observe(True))  # came up: nothing to report
+        now[0] = 100.0
+        self.assertIsNone(watch.observe(False))
+        now[0] = 130.0
+        self.assertIsNone(watch.observe(False))
+        now[0] = 160.0
+        self.assertEqual(watch.observe(False), "backend_unreachable")  # down for 60s
+        self.assertIsNone(watch.observe(False))
+        self.assertEqual(watch.observe(True), "backend_recovered")
 
     def test_status_message_for_healthy_and_down(self):
         down = discord_ops.format_status_message({"ok": False, "error": "timed out"})

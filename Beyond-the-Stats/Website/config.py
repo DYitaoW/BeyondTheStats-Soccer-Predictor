@@ -24,6 +24,7 @@ LAST_REFRESH_FILE = str(_paths.LAST_REFRESH_FILE)
 FILES_DIR = str(_paths.EUROPE_FILES_DIR)
 MLS_FILES_DIR = str(_paths.MLS_FILES_DIR)
 EXTRA_FILES_DIR = str(_paths.EXTRA_FILES_DIR)
+WOMENS_FILES_DIR = str(_paths.WOMENS_FILES_DIR)
 WEBSITE_FILES_DIR = os.path.join(WEBSITE_DIR, "files")
 GRAPHICS_DIR = os.path.join(WEBSITE_DIR, "graphics")
 ACCURACY_TOTALS_FILE = os.path.join(WEBSITE_FILES_DIR, "accuracy_totals.json")
@@ -36,6 +37,7 @@ EXTRA_DATA_DIR = str(_paths.EXTRA_DATA_DIR)
 EUROPE_PROCESSED_DIR = os.path.join(EUROPE_DATA_DIR, "Processed_Data")
 MLS_PROCESSED_DIR = os.path.join(MLS_DATA_DIR, "Processed_Data")
 EXTRA_PROCESSED_DIR = os.path.join(EXTRA_DATA_DIR, "Processed_Data")
+WOMENS_PROCESSED_DIR = os.path.join(str(_paths.WOMENS_DATA_DIR), "Processed_Data")
 
 # ── Prediction Files (all under Output/) ───────────────────────────
 
@@ -142,6 +144,7 @@ LOW_MEMORY_STATIC = os.environ.get("LOW_MEMORY_STATIC", "1").strip().lower() in 
 STATIC_PREDICTIONS_GLOBAL_FILE = os.environ.get("STATIC_PREDICTIONS_GLOBAL_FILE", GLOBAL_UPCOMING_FILE)
 STATIC_PREDICTIONS_MLS_FILE = os.environ.get("STATIC_PREDICTIONS_MLS_FILE", MLS_UPCOMING_FILE)
 STATIC_PREDICTIONS_EXTRA_FILE = os.environ.get("STATIC_PREDICTIONS_EXTRA_FILE", EXTRA_UPCOMING_FILE)
+STATIC_PREDICTIONS_WOMENS_FILE = os.environ.get("STATIC_PREDICTIONS_WOMENS_FILE", WOMENS_UPCOMING_FILE)
 
 # ── Live Score Polling ────────────────────────────────────────────
 

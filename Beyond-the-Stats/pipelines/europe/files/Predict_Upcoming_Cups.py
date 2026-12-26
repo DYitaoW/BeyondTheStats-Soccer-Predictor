@@ -1136,9 +1136,8 @@ def _load_name_mapping_flat():
         flat = {}
         # Prefer longer / more specific canons when the same raw key appears
         # in multiple competitions (e.g. "Inter" Serie A vs Leagues Cup).
-        for comp, entries in data.items():
-            if not isinstance(entries, dict):
-                continue
+        # Men's competitions only (women's sides share bare club names).
+        for comp, entries in tmg.mapping_for_side(data, womens=False).items():
             for k, v in entries.items():
                 key = k.strip().lower()
                 if not key:

@@ -64,24 +64,12 @@ def generate_team_slug(name: str) -> str:
 # "Aston Villa", "Birmingham" in the WSL). Inside a women's competition a team
 # must never resolve to the men's club identity (wrong logo/id, and team
 # notification follows would cross between the men's and women's teams).
-_WOMENS_COMPETITION_RE = re.compile(
-    r"women|\bwsl\b|nwsl|\bw\.\d|feminin|femenil|frauen|\bliga f\b|ladies|uwcl",
-    re.IGNORECASE,
+from shared.gender import (  # noqa: E402  single definition for every pipeline
+    WOMENS_COMPETITION_RE as _WOMENS_COMPETITION_RE,
+    WOMENS_TEAM_NAME_RE as _WOMENS_TEAM_NAME_RE,
+    has_womens_team_marker,
+    is_womens_competition,
 )
-_WOMENS_TEAM_NAME_RE = re.compile(
-    r"\b(women|womens|women's|ladies|wfc|w\.f\.c\.?|femenil|feminino|feminine|f[eé]minines?|frauen|lionesses)\b",
-    re.IGNORECASE,
-)
-
-
-def is_womens_competition(competition: str) -> bool:
-    """True for women's competitions (WSL, NWSL, ESPN ``*.w.1`` slugs, ...)."""
-    return bool(competition) and bool(_WOMENS_COMPETITION_RE.search(str(competition)))
-
-
-def has_womens_team_marker(name: str) -> bool:
-    """True when a team name itself says it is a women's side ("Arsenal Women", "Chelsea FC Women")."""
-    return bool(name) and bool(_WOMENS_TEAM_NAME_RE.search(str(name)))
 
 
 # Generic club descriptor words to strip when creating short names

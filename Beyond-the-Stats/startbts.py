@@ -250,7 +250,7 @@ def restart_launchd_service(app_dir: Path) -> bool:
         if not report_nfl_ready(app_dir):
             print("[!] NFL API is still missing after the backend reload.")
             _print_port_listener(8000)
-        queue_nfl_after_soccer(app_dir)
+        queue_nfl_after_soccer(app_dir, automatic=True)
         print("\n========================================================")
         print("  Backend is UP and healthy on port 8000!")
         print("  API Health: http://localhost:8000/api/health")
@@ -458,10 +458,14 @@ def report_nfl_ready(app_dir: Path) -> bool:
     return False
 
 
-def queue_nfl_after_soccer(app_dir: Path) -> None:
-    """Ask the backend to run NFL after any soccer pipeline already in progress."""
+def queue_nfl_after_soccer(app_dir: Path, *, automatic: bool = False) -> None:
+    """Ask the backend to run NFL after any soccer pipeline already in progress.
+
+    ``automatic`` marks the refresh queued on every start: Discord hears about
+    it only if it fails. ``startbts nfl-refresh`` is manual and posts as before.
+    """
     token = _env_value(app_dir, "MUTATION_API_TOKEN")
-    url = "http://127.0.0.1:8000/api/nfl/refresh"
+    url = "http://127.0.0.1:8000/api/nfl/refresh" + ("?trigger=startup" if automatic else "")
     headers = {"User-Agent": "startbts/1.0", "Content-Type": "application/json"}
     if token:
         headers["X-Admin-Token"] = token

@@ -138,6 +138,11 @@ HIGH_DRAW_THRESHOLD = 0.42
 HIGH_DRAW_EXTRA_REDUCTION_MAX = 0.18
 
 
+# The women's region never borrows men's data: an empty women's tree stays
+# empty (and the step fails loudly) instead of training on Europe men's games.
+_SHARED_FALLBACK_ALLOWED = REGION != "womens"
+
+
 def processed_dir_has_season_csvs(processed_dir):
     """True when ``processed_dir`` contains at least one parseable season CSV."""
     if not processed_dir or not os.path.isdir(processed_dir):
@@ -154,7 +159,7 @@ def resolve_processed_dir(preferred=None):
     preferred = preferred or PROCESSED_DIR
     if processed_dir_has_season_csvs(preferred):
         return preferred
-    if preferred != SHARED_PROCESSED_DIR and processed_dir_has_season_csvs(SHARED_PROCESSED_DIR):
+    if _SHARED_FALLBACK_ALLOWED and preferred != SHARED_PROCESSED_DIR and processed_dir_has_season_csvs(SHARED_PROCESSED_DIR):
         print(
             f"[{REGION}] Processed_Data empty at {preferred}; "
             f"falling back to shared {SHARED_PROCESSED_DIR}",
@@ -171,7 +176,7 @@ def resolve_team_data_dir(preferred=None):
     if os.path.isfile(marker):
         return preferred
     shared_marker = os.path.join(SHARED_TEAM_DATA_DIR, "overall_teams.json")
-    if preferred != SHARED_TEAM_DATA_DIR and os.path.isfile(shared_marker):
+    if _SHARED_FALLBACK_ALLOWED and preferred != SHARED_TEAM_DATA_DIR and os.path.isfile(shared_marker):
         print(
             f"[{REGION}] Team_Data missing at {preferred}; "
             f"falling back to shared {SHARED_TEAM_DATA_DIR}",
@@ -186,7 +191,7 @@ def resolve_model_cache_path(preferred=None):
     preferred = preferred or MODEL_CACHE
     if os.path.isfile(preferred):
         return preferred
-    if preferred != SHARED_MODEL_CACHE and os.path.isfile(SHARED_MODEL_CACHE):
+    if _SHARED_FALLBACK_ALLOWED and preferred != SHARED_MODEL_CACHE and os.path.isfile(SHARED_MODEL_CACHE):
         print(
             f"[{REGION}] model cache missing at {preferred}; "
             f"falling back to shared {SHARED_MODEL_CACHE}",
@@ -779,16 +784,16 @@ def data_fingerprint(season_files, processed_dir=None):
             digest.update(str(stat.st_size).encode("utf-8"))
         except OSError:
             digest.update(b"missing")
-    if REGION == "womens":
-        # Features also come from the Team_Data JSONs Sort_Data writes (season keys,
-        # league strength): a change there must retrain too, not reuse the cache.
-        team_data_dir = os.path.join(os.path.dirname(processed_dir), "Team_Data")
-        for name in ("season_teams.json", "overall_teams.json", "league_strength.json", "historical_tables.json"):
-            try:
-                stat = os.stat(os.path.join(team_data_dir, name))
-                digest.update(f"{name}:{stat.st_mtime_ns}:{stat.st_size}".encode("utf-8"))
-            except OSError:
-                digest.update(f"{name}:missing".encode("utf-8"))
+    # Features also come from the Team_Data JSONs Sort_Data writes (season keys,
+    # league strength): a change there must retrain too, not reuse the cache
+    # (a team-name fix rewrote them while every processed CSV stayed the same).
+    team_data_dir = TEAM_DATA_DIR if REGION != "womens" else os.path.join(os.path.dirname(processed_dir), "Team_Data")
+    for name in ("season_teams.json", "overall_teams.json", "league_strength.json", "historical_tables.json"):
+        try:
+            stat = os.stat(os.path.join(team_data_dir, name))
+            digest.update(f"{name}:{stat.st_mtime_ns}:{stat.st_size}".encode("utf-8"))
+        except OSError:
+            digest.update(f"{name}:missing".encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -1398,10 +1403,10 @@ def _load_name_mapping():
         text = str(name or "").lower().strip().replace("&", "and")
         return re.sub(r"[^a-z0-9]+", "", text)
 
+    # Each region sees only its own side's aliases: the women's region the
+    # women's competitions, every other region the men's ones.
     flat = {}
-    for _comp, entries in raw.items():
-        if not isinstance(entries, dict):
-            continue
+    for _comp, entries in tmg.mapping_for_side(raw, womens=(REGION == "womens")).items():
         for display_name, canonical_name in entries.items():
             if not display_name or not canonical_name:
                 continue

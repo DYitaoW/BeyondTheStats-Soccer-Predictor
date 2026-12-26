@@ -29,6 +29,7 @@ import pandas as pd
 
 import Download_Latest_Data as download_latest
 import Predict_Match as pm
+from shared import pit_model as _pit_model  # noqa: E402
 
 import team_mapping_groups as tmg  # noqa: E402
 import projection_schedule as proj_sched  # noqa: E402
@@ -192,11 +193,12 @@ def _load_name_mapping_flat():
         return _name_mapping_flat
     try:
         data = tmg.load_team_mapping(MAPPING_FILE)
+        # Men's competitions only: the WSL table ("Arsenal" -> "Arsenal Women")
+        # must never rename men's clubs.
         flat = {}
-        for comp, entries in data.items():
-            if isinstance(entries, dict):
-                for k, v in entries.items():
-                    flat[k.strip().lower()] = v
+        for comp, entries in tmg.mapping_for_side(data, womens=False).items():
+            for k, v in entries.items():
+                flat[k.strip().lower()] = v
         _name_mapping_flat = flat
     except Exception:
         _name_mapping_flat = {}
@@ -943,6 +945,10 @@ def predict_match(ctx, home_team, away_team, competition_hint):
         competition=competition_key,
         league_strength=ctx.get("league_strength", {}),
     )
+    # Point-in-time 1X2 model (shared/pit_model.py) for league fixtures.
+    _pit_probs = _pit_model.pair_probs('mls', pm.PROCESSED_DIR, home_team, away_team, competition_hint)
+    if _pit_probs:
+        probs = _pit_probs
 
     labels = ["H", "D", "A"]
     weights = [max(0.0, float(probs.get(label, 0.0))) for label in labels]

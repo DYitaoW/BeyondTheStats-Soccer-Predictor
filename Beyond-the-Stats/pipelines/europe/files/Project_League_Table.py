@@ -45,6 +45,7 @@ import pandas as pd
 
 import Predict_Match as pm
 import projection_cache as proj_cache
+from shared import pit_model as _pit_model  # noqa: E402
 
 
 # BASE_DIR set by shared.paths bootstrap above
@@ -829,6 +830,10 @@ def _predict_matches_batch(ctx, fixture_pairs, competition_hint):
             competition=competition_key,
             league_strength=ctx.get("league_strength", {}),
         )
+        # Point-in-time 1X2 model (shared/pit_model.py) for league fixtures.
+        _pit_probs = _pit_model.pair_probs('europe', pm.PROCESSED_DIR, home_team_i, away_team_i, competition_hint)
+        if _pit_probs:
+            probs = _pit_probs
 
         labels = ["H", "D", "A"]
         weights = [max(0.0, float(probs.get(label, 0.0))) for label in labels]

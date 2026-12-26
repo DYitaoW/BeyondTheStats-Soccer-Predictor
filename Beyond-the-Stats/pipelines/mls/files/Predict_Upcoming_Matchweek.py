@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo
 import joblib
 import pandas as pd
 from shared import probability_calibration as _prob_calibration  # noqa: E402
+from shared import pit_model as _pit_model  # noqa: E402
 
 import Download_Latest_Data as download_latest
 import Predict_Match as pm
@@ -336,11 +337,12 @@ def _load_name_mapping_flat():
         return _name_mapping_flat
     try:
         data = tmg.load_team_mapping(TEAM_MAPPING_FILE)
+        # Men's competitions only: the WSL table ("Arsenal" -> "Arsenal Women")
+        # must never rename men's clubs.
         flat = {}
-        for comp, entries in data.items():
-            if isinstance(entries, dict):
-                for k, v in entries.items():
-                    flat[k.strip().lower()] = v
+        for comp, entries in tmg.mapping_for_side(data, womens=False).items():
+            for k, v in entries.items():
+                flat[k.strip().lower()] = v
         _name_mapping_flat = flat
     except Exception:
         _name_mapping_flat = {}
@@ -1598,6 +1600,8 @@ def main():
     combined, removed_completed = drop_completed_predictions(combined, results_index)
     combined = dedupe_predictions(combined)
     combined = combined[RESULT_COLUMNS].sort_values(["match_date", "competition", "home_team", "away_team"])
+    # Point-in-time 1X2 model (shared/pit_model.py): pre-match features only.
+    combined = _pit_model.apply_to_frame(combined, "mls", str(_bts_paths.MLS_DATA_DIR / "Processed_Data"))
     combined = _prob_calibration.calibrate_prediction_frame(combined)
 
     os.makedirs(PREDICTIONS_DIR, exist_ok=True)

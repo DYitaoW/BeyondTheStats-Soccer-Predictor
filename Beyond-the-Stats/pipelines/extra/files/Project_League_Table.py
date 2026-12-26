@@ -32,6 +32,7 @@ import joblib
 import pandas as pd
 
 import Predict_Match as pm
+from shared import pit_model as _pit_model  # noqa: E402
 
 import team_mapping_groups as tmg  # noqa: E402
 import season_calendar
@@ -841,6 +842,12 @@ def predict_match(ctx, home_team, away_team, competition_hint):
         competition=competition_key,
         league_strength=ctx.get("league_strength", {}),
     )
+    # Point-in-time 1X2 model (shared/pit_model.py) for league fixtures.
+    _pit_probs = _pit_model.pair_probs('extra', pm.PROCESSED_DIR, home_team, away_team, competition_hint,
+        extra_sources=[("europe", pm.SHARED_PROCESSED_DIR)],
+    )
+    if _pit_probs:
+        probs = _pit_probs
 
     labels = ["H", "D", "A"]
     weights = [max(0.0, float(probs.get(label, 0.0))) for label in labels]

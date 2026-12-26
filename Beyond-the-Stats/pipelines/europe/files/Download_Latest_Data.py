@@ -362,11 +362,27 @@ def main():
         print(f"No processed data changes — skipping Sort_Data (team stats unchanged). ({time.monotonic() - _t1:.1f}s)")
 
 
+# Bump when Sort_Data's team-naming logic changes so the team stats are rebuilt
+# even though no processed CSV changed (2026-12-25: men's-only alias map; the
+# WSL aliases had renamed 13 men's clubs to "<club> Women").
+SORT_LOGIC_VERSION = "mens-only-aliases-1"
+
+
 def _sort_data_needed():
-    """Return True if any processed CSV (matching this pipeline's pattern) has been modified since last sort."""
+    """True if a processed CSV, the team-name mapping or the sort logic changed since the last sort."""
     if not os.path.exists(SORT_TRACKER_FILE):
         return True
+    try:
+        with open(SORT_TRACKER_FILE) as f:
+            if SORT_LOGIC_VERSION not in f.read():
+                return True
+    except OSError:
+        return True
     last_mtime = os.path.getmtime(SORT_TRACKER_FILE)
+    mapping_master = str(sort_data.MAPPING_FILE)
+    for mapping_file in (mapping_master, os.path.join(os.path.dirname(mapping_master), "team_name_mapping_master_new.json")):
+        if os.path.exists(mapping_file) and os.path.getmtime(mapping_file) > last_mtime + 1:
+            return True
     for root, _, files in os.walk(PROCESSED_DATA_DIR):
         for fname in files:
             if not fname.endswith(".csv"):
@@ -383,7 +399,7 @@ def _touch_sort_tracker():
     """Write (or touch) the tracker file after a successful Sort_Data run."""
     os.makedirs(TEAM_DATA_DIR, exist_ok=True)
     with open(SORT_TRACKER_FILE, "w") as f:
-        f.write(datetime.now().isoformat())
+        f.write(f"{datetime.now().isoformat()} {SORT_LOGIC_VERSION}")
 
 
 if __name__ == "__main__":

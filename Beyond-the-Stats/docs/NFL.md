@@ -156,6 +156,6 @@ Manual controls:
 - `python startbts nfl-refresh` and `python startbts nfl-retrain`
 - Discord `/nfl refresh`, `/nfl retrain`, and `/nfl pipeline`
 
-The backend posts NFL start and finish results to Discord, including holdout accuracy and the current Super Bowl leader.
+Discord posts follow the soccer rules. Automatic NFL runs (the daily run after soccer, backend boot, and the refresh `python startbts` queues with `?trigger=startup`) post only when they fail. Manual runs (`POST /api/nfl/refresh|retrain`, `python startbts nfl-refresh|nfl-retrain`, Discord `/nfl refresh|retrain`) post when they start and when they finish, including holdout accuracy and the current Super Bowl leader.
 
 Live ESPN polling is not part of this step.

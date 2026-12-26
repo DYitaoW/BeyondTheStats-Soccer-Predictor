@@ -282,6 +282,18 @@ def _team_history(history: dict, team_name: str, competition: str = "") -> list[
     if tid:
         keys.extend(_history_id_index(history).get(tid, []))
     pools = [history.get(k) or [] for k in dict.fromkeys(keys)]
+    # Men's and women's sides never meet but share bare club names: a WSL row
+    # stores "Chelsea", so keep only the side the lookup is about (women's
+    # competition or name -> women's rows; else men's rows, falling back to
+    # women's only when the club has no men's rows, e.g. NWSL clubs).
+    from shared.gender import is_womens_competition, is_womens_query
+
+    if is_womens_query(raw, competition):
+        pools = [[m for m in pool if is_womens_competition(m.get("competition", ""))] for pool in pools]
+    else:
+        mens = [[m for m in pool if not is_womens_competition(m.get("competition", ""))] for pool in pools]
+        if any(mens):
+            pools = mens
     if len(pools) == 1:
         return pools[0]
     merged: list[dict] = []

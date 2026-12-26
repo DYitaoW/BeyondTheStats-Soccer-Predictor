@@ -119,6 +119,8 @@ Refresh and retrain also need `MUTATION_API_TOKEN`.
 | Manual refresh / retrain | `/api/refresh`, `/api/retrain`, or `!bts refresh` |
 | Pipeline skipped / failed / timed out | Memory budget, `PIPELINE_ENABLED=0`, non-zero exit |
 | Fixture watcher refresh failed | Light upcoming-matchweek step failed; the embed names the region and script, the watcher log path, and the last error excerpt from that log |
-| Backend unreachable / recovered | Ops bot health poll (two failed probes) |
+| Backend unreachable / recovered | Ops bot health poll (failing for at least 60 seconds, so a slow start is not reported) |
+| NFL refresh / retrain started and finished | Manual NFL runs only (`/nfl refresh|retrain`, `POST /api/nfl/refresh|retrain`, `startbts nfl-refresh|nfl-retrain`) |
+| NFL pipeline failed | Any NFL run that fails, including the daily and startup runs |
 
 Set `DISCORD_OPS_ENABLED=0` to mute posts without removing credentials.

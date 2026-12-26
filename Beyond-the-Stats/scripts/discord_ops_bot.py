@@ -493,7 +493,7 @@ def _watch_loop(api_base: str, interval_s: float, stop: threading.Event) -> None
             notify_ops_event(
                 event,
                 "Backend unreachable",
-                description="`/api/health` failed twice in a row. The process may have crashed or the host rebooted.",
+                description="`/api/health` has failed for over a minute. The process may have crashed or the host rebooted.",
                 level="error",
                 fields={
                     "API": api_base,

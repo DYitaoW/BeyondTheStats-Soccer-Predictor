@@ -720,9 +720,18 @@ def _canonical_team_name_uncached(name: str, competition: str = "") -> str:
                         country = known_prefix
                         break
         if country:
+            # Same-country siblings on the same side only: a women's table must
+            # never rename a men's club (or the other way round).
+            from shared.gender import is_womens_competition
+
+            womens = is_womens_competition(base_comp or competition)
             for comp_key, comp_dict in payload.items():
                 if isinstance(comp_dict, dict) and comp_dict not in maps_to_try:
-                    if "/" in comp_key and comp_key.split("/", 1)[0].strip() == country:
+                    if (
+                        "/" in comp_key
+                        and comp_key.split("/", 1)[0].strip() == country
+                        and is_womens_competition(comp_key) == womens
+                    ):
                         maps_to_try.append(comp_dict)
         lower = text.lower()
         lower_and = lower.replace(" & ", " and ").replace("&", " and ")

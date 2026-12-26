@@ -133,15 +133,20 @@ def api_nfl_tables():
 def _queue_nfl(retrain: bool):
     if not mutation_authorized():
         return jsonify({"ok": False, "error": "Unauthorized"}), 401
+    trigger = "api-retrain" if retrain else "api"
+    # startbts queues its automatic refresh with ?trigger=startup, so it stays
+    # quiet in Discord unless it fails, like the daily run.
+    if (request.args.get("trigger") or "").strip().lower() == "startup":
+        trigger = "startup"
     hook = current_app_nfl_hook()
     if callable(hook):
-        started = hook(trigger="api-retrain" if retrain else "api", retrain=retrain)
+        started = hook(trigger=trigger, retrain=retrain)
         if not started:
             return jsonify({"ok": False, "queued": False, "error": "NFL pipeline could not start."}), 409
         return jsonify({"ok": True, "queued": True, "mode": "backend", "retrain": retrain})
     from nfl.pipeline import run_pipeline
 
-    result = run_pipeline(retrain=retrain, trigger="api")
+    result = run_pipeline(retrain=retrain, trigger=trigger)
     return jsonify(result), (200 if result.get("ok") else 500)
 
 

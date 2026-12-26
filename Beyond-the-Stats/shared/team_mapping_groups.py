@@ -7,6 +7,11 @@ import os
 import re
 import unicodedata
 
+try:  # package import (pipelines / Website) or flat import from shared/ on sys.path
+    from shared.gender import is_womens_competition
+except ImportError:  # pragma: no cover
+    from gender import is_womens_competition
+
 INTERNATIONAL_PREFIXES = (
     "Europe/",
     "International/",
@@ -109,10 +114,16 @@ def mapping_lookup_competitions(competition: str, mapping: dict) -> list[str]:
 
     add(comp)
     country = competition_country(comp)
+    # Men's and women's sides share bare club names ("Arsenal" in the PL and
+    # the WSL) but never play each other: never search the other side's tables.
+    womens = is_womens_competition(comp)
+
+    def same_side(key) -> bool:
+        return is_womens_competition(key) == womens
 
     if country:
         same_country = sorted(
-            (k for k in mapping.keys() if competition_country(k) == country),
+            (k for k in mapping.keys() if competition_country(k) == country and same_side(k)),
             key=lambda item: (item != comp, item.lower()),
         )
         for key in same_country:
@@ -121,14 +132,14 @@ def mapping_lookup_competitions(competition: str, mapping: dict) -> list[str]:
     if comp.startswith("North America/"):
         for prefix in CONCACAF_REGION_PREFIXES:
             for key in sorted(mapping.keys(), key=str.lower):
-                if str(key).startswith(prefix):
+                if str(key).startswith(prefix) and same_side(key):
                     add(key)
     elif is_international_competition(comp):
         for key in sorted(mapping.keys(), key=str.lower):
-            if is_domestic_competition(key):
+            if is_domestic_competition(key) and same_side(key):
                 add(key)
         for key in sorted(mapping.keys(), key=str.lower):
-            if is_international_competition(key):
+            if is_international_competition(key) and same_side(key):
                 add(key)
 
     return ordered
@@ -324,10 +335,12 @@ def store_team_mapping(
 
     is_reserve = canonical in {"Sociedad B", "Celta B", "Barcelona B", "Villarreal B", "Sevilla B", "Real Madrid B"} or canonical.endswith(" B") or canonical.endswith(" II")
 
+    womens = is_womens_competition(competition)
     if propagate_country and country and canonical:
         is_cup = any(c in competition.lower() for c in ("cup", "copa", "coupe", "pokal", "trophy", "shield"))
         for comp_key in list(mapping.keys()):
-            if competition_country(comp_key) == country:
+            # Never copy a men's alias into a women's table or the other way round.
+            if competition_country(comp_key) == country and is_womens_competition(comp_key) == womens:
                 # Do not leak cup-specific lower tier clubs into senior league tables
                 if is_cup and not any(c in comp_key.lower() for c in ("cup", "copa", "coupe", "pokal", "trophy", "shield")):
                     # Only propagate from cup to league if the canonical is already known in that league
@@ -343,7 +356,7 @@ def store_team_mapping(
 
     if propagate_international and country and not competition.startswith("North America/"):
         for comp_key in list(mapping.keys()):
-            if is_international_competition(comp_key):
+            if is_international_competition(comp_key) and is_womens_competition(comp_key) == womens:
                 # Do NOT propagate reserve teams to UEFA or international competitions
                 if is_reserve:
                     continue
@@ -439,13 +452,33 @@ def save_team_mapping(master_path, mapping):
     return 0
 
 
-def load_name_mapping_flat(master_path):
-    """Flatten master + *_new.json into {lower_api_name: canonical}."""
+def mapping_for_side(mapping: dict, womens: bool = False) -> dict:
+    """Only the men's (default) or only the women's competitions of a mapping."""
+    if not isinstance(mapping, dict):
+        return {}
+    return {
+        comp: entries for comp, entries in mapping.items()
+        if isinstance(entries, dict) and is_womens_competition(comp) == bool(womens)
+    }
+
+
+def flatten_mapping(mapping: dict, womens: bool = False) -> dict:
+    """``{lower api name: canonical}`` over one side's competitions.
+
+    A flat map over every competition let the WSL table ("Arsenal" ->
+    "Arsenal Women") overwrite the Premier League entries, so the men's
+    pipelines stored Arsenal, Man City, Liverpool, ... under women's names.
+    """
     flat = {}
-    merged = load_team_mapping(master_path)
-    for entries in merged.values():
-        if not isinstance(entries, dict):
-            continue
+    for entries in mapping_for_side(mapping, womens).values():
         for api_name, mapped_name in entries.items():
-            flat[str(api_name).strip().lower()] = str(mapped_name).strip()
+            key = str(api_name).strip().lower()
+            if key:
+                flat[key] = str(mapped_name).strip()
     return flat
+
+
+def load_name_mapping_flat(master_path, womens: bool = False):
+    """Flatten master + *_new.json into {lower_api_name: canonical} for one side
+    (men's by default; the women's pipeline passes ``womens=True``)."""
+    return flatten_mapping(load_team_mapping(master_path), womens=womens)
